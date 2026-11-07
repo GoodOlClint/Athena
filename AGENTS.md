@@ -100,7 +100,7 @@ Agent-authored branches are pushed via the `github` MCP tools (`create_branch` +
 ## Coordinator and workers
 
 This project runs one long-lived coordinator session, **Athena Scheduling Coordinator**, that launches background workers from kickoff files and independently verifies each worker's results.
-The coordinator asks the operator before every worker launch — there is no standing launch permission.
+Standing launch permission (operator ruling 2026-11-07): the coordinator launches workers on its own and gives the approvals items need. Hard stops stay with the operator: changing an accepted ADR or a design-committed rule, deleting data, requests to outside parties, release cuts, and merges on a COMMENTED verdict.
 When the coordinator asks the operator to approve a deferred (COMMENTED) PR, it states the PR's size (lines and files) and whether it is one coherent change or should have been split.
 Workers push through the GitHub MCP the same as any other agent, workflow files included (see "Agent pushes go through the GitHub MCP" above).
 
