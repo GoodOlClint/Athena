@@ -1274,7 +1274,10 @@ final class MemoryGovernorTests: XCTestCase {
         func defaultModelId() -> String { models[0] }
         func residentModelId() -> String? { resident }
         func rebind(to id: String?) async throws { resident = id ?? models[0] }
-        func selectColdLoadModel(_ id: String?) async throws { staged = id }
+        func selectColdLoadModel(_ id: String?) async throws -> String? {
+            staged = id
+            return id
+        }
         func admissionEstimate(forModel id: String?) throws
             -> (model: String, bytes: Int)
         {
@@ -1294,6 +1297,7 @@ final class MemoryGovernorTests: XCTestCase {
             resident = name
         }
         func unload() async { resident = nil }
+        func loadCount() -> Int { loads }
     }
 
     /// A request that restages the slot while an admitted load is parked must
@@ -1360,5 +1364,47 @@ final class MemoryGovernorTests: XCTestCase {
         XCTAssertEqual(statusB, .loaded, "b is not handed a's failure")
         let resident = await m.residentModelId()
         XCTAssertEqual(resident, "b")
+    }
+
+    /// Two waiters for the same model share one failed attempt: the failure
+    /// is not retried once per waiter.
+    func testSameModelWaitersShareOneFailedAttempt() async throws {
+        let entered = Signal()
+        let release = Signal()
+        let m = StagedSlotModule(
+            models: ["a", "b"], failing: ["a"], entered: entered,
+            release: release)
+        let gov = MemoryGovernor(totalBudgetBytes: 1_000)
+        await gov.register(m, evictable: true)
+
+        let first = Task {
+            try await gov.awaitLoad(.textEmbedding, model: "a", within: 1)
+        }
+        await entered.wait()
+        let second = Task {
+            try await gov.awaitLoad(.textEmbedding, model: "a", within: 1)
+        }
+        await release.fire()
+        _ = try? await first.value
+        _ = try? await second.value
+
+        let loads = await m.loadCount()
+        XCTAssertEqual(loads, 1, "one failed attempt, not one per waiter")
+    }
+
+    /// An omitted model on a slot with two models and no default keeps its
+    /// `ambiguous_model` refusal; the display default "" is not a model id.
+    func testAmbiguousOmittedModelKeepsItsErrorCode() async throws {
+        let gov = MemoryGovernor(totalBudgetBytes: 10_000)
+        await gov.register(
+            StubTranscriptionModule(reserveBytes: 100, modelIds: ["w1", "w2"]),
+            evictable: true)
+
+        do {
+            _ = try await gov.awaitLoad(.transcription, within: 5)
+            XCTFail("expected ambiguousModel")
+        } catch let e as AthenaError {
+            XCTAssertEqual(e.code, "ambiguous_model")
+        }
     }
 }

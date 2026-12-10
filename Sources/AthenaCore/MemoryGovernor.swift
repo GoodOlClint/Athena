@@ -197,8 +197,11 @@ public actor MemoryGovernor {
     /// failure path, cleared on a successful load or once surfaced (so a
     /// retry can still happen). `ensureLoaded` already throws directly, so it
     /// doesn't consume this. Keyed by the model the failed load was bound to,
-    /// so a failure of one model is never surfaced to a request for another.
+    /// so `awaitLoad`/`beginLoadIfNeeded` never surface a failure of one model
+    /// to a request for another.
     private var lastLoadError: [FootprintKey: Error] = [:]
+    /// The model the most recent load of each slot was bound to.
+    private var lastAttempt: [ModuleID: FootprintKey] = [:]
     /// M54.3 — modules with an operator-action model pull in flight
     /// (startup / allowlist-add). While set, `beginLoadIfNeeded` returns
     /// `.loading` (→ 503) WITHOUT attempting a load, so an inference
@@ -343,7 +346,7 @@ public actor MemoryGovernor {
         if inFlight[id] != nil { return .loading }
         let bound = await boundModel(id, model)
         if entries[id]?.state == .loaded { return .loaded }
-        if inFlight[id] != nil { return .loading }
+        if pulling.contains(id) || inFlight[id] != nil { return .loading }
         // M62 — a prior load FAILED and nothing is in flight: surface the
         // real error to THIS caller instead of silently launching another
         // doomed load (which would just 503 `module_loading` forever — e.g. a
@@ -365,10 +368,16 @@ public actor MemoryGovernor {
     /// once so the failure key and the load agree. An unresolvable request
     /// keeps its raw id; `performLoad` records that failure under the same key.
     private func boundModel(_ id: ModuleID, _ model: String?) async -> String? {
-        let model = model?.isEmpty == true ? nil : model
+        let model = Self.nonEmpty(model)
         guard let module = entries[id]?.module else { return model }
-        return (try? await admissionEstimate(id, module, model: model))?.model
+        return Self.nonEmpty(
+            (try? await admissionEstimate(id, module, model: model))?.model)
             ?? model
+    }
+
+    /// An empty model id is the display form of "no model chosen".
+    private static func nonEmpty(_ model: String?) -> String? {
+        model?.isEmpty == true ? nil : model
     }
 
     /// Start a detached load of `id` bound to `model` and track it in flight.
@@ -467,26 +476,45 @@ public actor MemoryGovernor {
         }
         // A download is materializing the weights: 503 now, do not wait.
         if pulling.contains(id) { return .loading }
-        let bound = await boundModel(id, model)
-        if entries[id]?.state == .loaded {
-            entries[id]?.lastUsed = Date()
-            return .loaded
-        }
-        let failureKey = FootprintKey(module: id, model: bound)
-        // Surface a real prior failure at once (same as `beginLoadIfNeeded`).
-        if let err = lastLoadError.removeValue(forKey: failureKey) {
-            throw err
-        }
-        // Ensure exactly one load is in flight: join an existing one or start it.
-        if inFlight[id] == nil { startLoad(id, model: bound) }
-        // `seconds <= 0` ⇒ don't wait; behave like the legacy non-blocking gate.
-        guard seconds > 0 else { return .loading }
-        // Poll the slot until it goes hot, fails, or the budget elapses. Each
-        // `Task.sleep` suspends THIS actor method so `performLoad` (also an
-        // actor method) can make progress; on resume we re-read live state.
         let deadline = Date().addingTimeInterval(seconds)
         let pollNanos = UInt64(loadPollIntervalMillis) * 1_000_000
-        while Date() < deadline {
+        // Resolving the bound model needs the module actor, which a running
+        // load can hold, so a caller that joins a load resolves after it ends.
+        var mayRepeatAttempt = inFlight[id] == nil
+        var failureKey: FootprintKey?
+        while true {
+            if inFlight[id] == nil {
+                let key: FootprintKey
+                if let failureKey {
+                    key = failureKey
+                } else {
+                    key = FootprintKey(
+                        module: id, model: await boundModel(id, model))
+                    failureKey = key
+                    if entries[id]?.state == .loaded {
+                        entries[id]?.lastUsed = Date()
+                        return .loaded
+                    }
+                }
+                // Surface a real prior failure (same as `beginLoadIfNeeded`).
+                if let err = lastLoadError.removeValue(forKey: key) {
+                    throw err
+                }
+                // Start this caller's load unless the attempt that just ended
+                // was for this same model: its failure went to another waiter,
+                // and repeating it per waiter would turn a burst into a storm.
+                if inFlight[id] == nil, !pulling.contains(id),
+                    mayRepeatAttempt || lastAttempt[id] != key
+                {
+                    startLoad(id, model: key.model)
+                }
+                mayRepeatAttempt = false
+            }
+            // `seconds <= 0` ⇒ don't wait (the legacy non-blocking gate); a
+            // budget that elapsed with the load still running ⇒ 503.
+            guard seconds > 0, Date() < deadline else { return .loading }
+            // Each `Task.sleep` suspends THIS actor method so `performLoad`
+            // (also an actor method) can make progress.
             do {
                 try await Task.sleep(nanoseconds: pollNanos)
             } catch {
@@ -498,17 +526,7 @@ public actor MemoryGovernor {
                 entries[id]?.lastUsed = Date()
                 return .loaded
             }
-            if let err = lastLoadError.removeValue(forKey: failureKey) {
-                throw err
-            }
-            // The joined load was for another model and ended without loading
-            // the slot; its failure is not ours, so try our own model.
-            if inFlight[id] == nil, !pulling.contains(id) {
-                startLoad(id, model: bound)
-            }
         }
-        // Budget elapsed with the load still running — 503 + Retry-After.
-        return .loading
     }
 
     /// ADR 015 — a streaming caller's pre-flight read: decide, WITHOUT
@@ -586,12 +604,13 @@ public actor MemoryGovernor {
         // another doomed background load and 503-ing `module_loading` forever
         // (the detached cleanup swallows this throw via `try?`).
         var model = requested
+        defer { lastAttempt[id] = FootprintKey(module: id, model: model) }
         let estimate: Int
         let victims: [ModuleID]
         do {
             let admitted = try await admissionEstimate(
                 id, module, model: requested)
-            model = admitted.model ?? requested
+            model = Self.nonEmpty(admitted.model) ?? requested
             estimate = admitted.bytes
             // E1 — re-read after the estimate's suspension.
             if entries[id]?.state == .loaded { return }
@@ -757,7 +776,8 @@ public actor MemoryGovernor {
         // Until the swap completes either model may be resident.
         let hold = max(held.bytes, estimate)
         residentBytes += hold - held.bytes
-        entries[id]?.reservation = MemoryReservation(module: id, bytes: hold)
+        entries[id]?.reservation = MemoryReservation(
+            module: id, bytes: hold, model: target)
         for victim in victims { await teardown[victim]?.value }
         let started = Date()
         onEvent?(

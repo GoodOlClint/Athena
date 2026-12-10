@@ -82,8 +82,11 @@ public actor StubEmbeddingModule: EmbeddingModule, ModelSelectable {
     }
     public func unload() async { residentId = nil }
 
-    public func selectColdLoadModel(_ id: String?) async throws {
-        plan.stageColdTarget(try resolve(id))
+    @discardableResult
+    public func selectColdLoadModel(_ id: String?) async throws -> String? {
+        let name = try resolve(id)
+        plan.stageColdTarget(name)
+        return name
     }
 
     public func allowedModelIds() -> [String] { modelIds }

@@ -55,13 +55,19 @@ public protocol ModelSelectable: Actor {
     /// and the cold-load binds it directly. Validated against the allowlist
     /// so an unknown id throws `AthenaError.modelNotAvailable` (400) BEFORE a
     /// doomed multi-GB load starts; `nil`/empty clears the override so the
-    /// cold-load uses the default. Default no-op for conformers whose slot
-    /// can't swap.
-    func selectColdLoadModel(_ id: String?) async throws
+    /// cold-load uses the default. Returns the resolved id, which the caller
+    /// passes to the governor so its load binds this choice even if another
+    /// request restages the slot. Default no-op (returns `id`) for conformers
+    /// whose slot can't swap.
+    @discardableResult
+    func selectColdLoadModel(_ id: String?) async throws -> String?
 }
 
 extension ModelSelectable {
-    public func selectColdLoadModel(_ id: String?) async throws {}
+    @discardableResult
+    public func selectColdLoadModel(_ id: String?) async throws -> String? {
+        id
+    }
 }
 
 extension ModelSelectable where Self: InferenceModule {

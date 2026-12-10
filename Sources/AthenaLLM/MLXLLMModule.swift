@@ -737,8 +737,11 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
         try await loadModel(name: target)
     }
 
-    public func selectColdLoadModel(_ id: String?) async throws {
-        desiredName = try resolve(id)
+    @discardableResult
+    public func selectColdLoadModel(_ id: String?) async throws -> String? {
+        let name = try resolve(id)
+        desiredName = name
+        return name
     }
 
     /// #206 — the target's own on-disk weight bytes, so admission sizes the
