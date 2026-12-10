@@ -593,7 +593,7 @@ enum OpenAPISpec {
               "post": {
                 "tags": ["Model store"],
                 "summary": "Rebind a module's slot to a model id (M41.1).",
-                "description": "Loads `body.module`'s slot (under the governor) and rebinds it to `body.id` (omit ⇒ the module's default). An id outside the module's store models is a 400 (`model_not_available`) — never a silent fallback or on-request download. Requires `model.write`.",
+                "description": "Loads `body.module`'s slot (under the governor) bound to `body.id` (omit ⇒ the module's default), rebinding a slot that holds another model. An id outside the module's store models is a 400 (`model_not_available`) — never a silent fallback or on-request download. A model whose weights can never fit the memory budget is a 400 (`model_exceeds_memory_budget`); one that does not fit now is a 503 (`memory_budget_exceeded`). Requires `model.write`.",
                 "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModelLoadRequest" } } } },
                 "responses": {
                   "200": { "description": "Loaded.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModelLoadResponse" } } } },

@@ -52,7 +52,8 @@ public enum ModelStoreLayout {
                 includingPropertiesForKeys: [.fileSizeKey])
         else { return 0 }
         var total = 0
-        for url in entries where url.pathExtension == "safetensors" {
+        for url in entries
+        where url.pathExtension == "safetensors" && fm.fileExists(atPath: url.path) {
             total +=
                 (try? url.resolvingSymlinksInPath()
                 .resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0

@@ -462,12 +462,11 @@ struct AthenaServer {
         chatTemplateKwargs: [String: any Sendable]?, wantStream: Bool
     ) async -> ChatPrep {
         var deferLoadIntoStream = false
-        var coldTarget = requestedModel
         if wantStream {
             // Validate the requested id up front, then decide: wait inline
             // (warm) vs stream the wait (cold).
             do {
-                coldTarget = try await llm.selectColdLoadModel(requestedModel)
+                try await llm.selectColdLoadModel(requestedModel)
             } catch let e as AthenaError {
                 return .failed(
                     Self.error(
@@ -493,11 +492,12 @@ struct AthenaServer {
         if deferLoadIntoStream {
             // ADR 015 — the model-dependent checks move into the SSE producer.
             return .deferToStream(
-                load: { [governor, coldLoadWaitSecs, coldTarget] in
+                load: { [self, requestedModel] in
                     do {
-                        switch try await governor.awaitLoad(
-                            .llm, model: coldTarget,
-                            within: coldLoadWaitSecs)
+                        // #263 — a stream that joined another model's load
+                        // swaps through admission before any check or decode.
+                        switch try await bindForRequest(
+                            request, .llm, llm, requested: requestedModel)
                         {
                         case .loaded: return .ready
                         case .loading: return .timedOut
@@ -739,24 +739,15 @@ struct AthenaServer {
         module: ModuleID, model: String? = nil
     ) async -> Outcome<EmbeddingBatch> {
         do {
-            // #236 — a cold load binds the model this request names, not the
-            // default or a previously failed choice.
-            let coldTarget = try await embedding.selectColdLoadModel(model)
-            // M43.2: never block the request thread on a multi-GB cold-load.
-            // `.loading` ⇒ 503+Retry-After so the client paces its retries.
-            switch try await governor.awaitLoad(
-                .textEmbedding, model: coldTarget, within: coldLoadWaitSecs)
+            // #236 / #217 — the cold load and any warm swap bind the model this
+            // request resolves to (the embedder serves its default for an
+            // omitted model), through admission.
+            switch try await bindForRequest(
+                request, .textEmbedding, embedding, requested: model)
             {
             case .loaded: break
             case .loading:
                 return .fail(Self.coldLoadResponse(.textEmbedding))
-            }
-            // M41.4: a real resident-id change from per-request `model` is
-            // audited (the embedder also self-rebinds inside embed(), which
-            // becomes a no-op once the slot already matches).
-            if let m = model, !m.isEmpty {
-                try await auditedRebind(
-                    request, module: .textEmbedding, target: m)
             }
         } catch {
             // issue #6: classify (correct 4xx + type, OOM→503, no leak)
@@ -793,31 +784,14 @@ struct AthenaServer {
         request: Request? = nil, requestedModel: String?
     ) async -> Response? {
         do {
-            // M62 — bind the requested model on the (possibly cold) load,
-            // not the default. Setting the cold-load target BEFORE
-            // awaitLoad means the background load binds the requested
-            // model directly; without this a cold/just-restarted slot loaded
-            // the DEFAULT and 503'd before the rebind ran, so a request for a
-            // non-default model silently got the default (a downstream client's
-            // 4bit→8bit). Validated here so an unknown id is a 400 before a
-            // doomed multi-GB load starts; nil/empty ⇒ the default.
-            let coldTarget = try await llm.selectColdLoadModel(requestedModel)
-            // ADR 015: block-until-ready — wait up to `coldLoadWaitSecs` for an
-            // on-disk cold-load, then serve (peer-runner behavior); only a
-            // timeout or an in-flight download (pull) still 503s. Covers
-            // /v1/chat/completions and /v1/messages. (The streaming path layers
-            // SSE keep-alives over this wait — see handleChatCompletions.)
-            switch try await governor.awaitLoad(
-                .llm, model: coldTarget, within: coldLoadWaitSecs)
+            // M62 / ADR 015 — the cold load binds the requested model (nil ⇒
+            // the default) and waits up to `coldLoadWaitSecs`; a warm slot
+            // holding another named model swaps through admission (#206).
+            switch try await bindForRequest(
+                request, .llm, llm, requested: requestedModel)
             {
             case .loaded: break
             case .loading: return Self.coldLoadResponse(.llm)
-            }
-            // Warm slot already holding a different model ⇒ swap in place
-            // (the cold-load target above only applies while unloaded).
-            if let m = requestedModel, !m.isEmpty {
-                try await auditedRebind(
-                    request, module: .llm, target: m)
             }
         } catch let e as AthenaError {
             return Self.error(
@@ -838,29 +812,36 @@ struct AthenaServer {
     ) async throws {
         let sel = selectable(module)
         let before = await sel.residentModelId()
-        try await governedRebind(module, to: target)
+        try await governor.gatedRebind(module, sel, to: target)
         let after = await sel.residentModelId()
         guard before != after, let request else { return }
+        await auditRebind(request, module, target, before, after)
+    }
+
+    /// `MemoryGovernor.bindForRequest`, auditing a real resident-id change.
+    func bindForRequest(
+        _ request: Request?, _ module: ModuleID, _ sel: any ModelSelectable,
+        requested: String?
+    ) async throws -> MemoryGovernor.LoadStatus {
+        try await governor.bindForRequest(
+            module, sel, requested: requested,
+            omittedIsDefault: module == .textEmbedding,
+            within: coldLoadWaitSecs
+        ) { [self] before, after in
+            guard let request else { return }
+            await auditRebind(request, module, after ?? "-", before, after)
+        }
+    }
+
+    private func auditRebind(
+        _ request: Request, _ module: ModuleID, _ target: String,
+        _ before: String?, _ after: String?
+    ) async {
         await audit(
             request, action: "model.rebind",
             target: "\(module.rawValue):\(target)", result: "ok",
             detail: "from=\(before ?? "-") to=\(after ?? "-") "
                 + "trigger=inference")
-    }
-
-    /// #206 — a warm swap is admitted and reconciled by the governor like a
-    /// cold load. ADR 029 — the swap itself loads weights, so it runs gated:
-    /// never while a decode holds the slot (which retains the OLD container
-    /// via ARC → transient double-residency → OOM) or another tenant executes.
-    /// Admission stays outside the gate: its cache-reclaim rung takes the
-    /// gate itself.
-    func governedRebind(_ module: ModuleID, to target: String) async throws {
-        let sel = selectable(module)
-        try await governor.rebind(module, to: target) {
-            try await InferenceGate.shared.withExclusiveExecution {
-                try await sel.rebind(to: target)
-            }
-        }
     }
 
     /// The id actually resident in the LLM slot; falls back to the
