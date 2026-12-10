@@ -1370,6 +1370,7 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
             // temp>0. blockSize 4 matches the mlx-vlm default.
             // ponytail: blockSize is the substrate default; expose `mtp_block_size`
             // only if a measured speedup justifies a tuning knob.
+            DecodeProgress.counter?.recordPromptTokens(lmInput.text.tokens.size)
             if (requestSpeculative ?? params.speculative),
                 let drafterBox = mtpDrafterModel
             {
@@ -1455,27 +1456,20 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
     /// prompt throws `inputTooLong` (400) instead of letting the O(seq²) score
     /// buffer abort the daemon. An explicit operator `0` (≤0) stays the
     /// unbounded opt-out (calibration knob). Called at every `container.prepare`
-    /// chokepoint (runSpeculative + beginGeneration + the batch submit).
+    /// chokepoint (runSpeculative + beginGeneration).
     private func enforcePromptCeiling(tokenCount: Int) throws {
         // ADR 042 — the same resolution `GET /v1/models` publishes as
         // `max_prompt_tokens`, so the advertised ceiling is the enforced one.
         // nil ⇒ the operator's explicit unbounded opt-out.
-        try Self.admitPrompt(
-            tokenCount: tokenCount,
-            cap: GovernorMemory.effectivePromptTokenCeiling(
+        guard
+            let cap = GovernorMemory.effectivePromptTokenCeiling(
                 configured: params.maxPromptTokens,
-                maxBufferBytes: Self.deviceMaxBufferBytes))
-    }
-
-    /// Refuse an over-ceiling prompt; otherwise report its size to the
-    /// request's progress counter, which meters it if the generation never
-    /// delivers its terminal `.usage` (#248, #219).
-    static func admitPrompt(tokenCount: Int, cap: Int?) throws {
-        if let cap, promptExceedsCap(tokenCount, cap: cap) {
+                maxBufferBytes: Self.deviceMaxBufferBytes)
+        else { return }
+        if Self.promptExceedsCap(tokenCount, cap: cap) {
             throw AthenaError.inputTooLong(
                 module: .llm, tokens: tokenCount, maxTokens: cap)
         }
-        DecodeProgress.counter?.recordPromptTokens(tokenCount)
     }
 
     /// Resident footprint estimate = sum of the model's `*.safetensors`
@@ -1546,7 +1540,8 @@ extension MLXLLMModule {
                     uid: uid, promptTokens: promptTokens,
                     promptCount: promptTokens.count, maxTokens: cap,
                     sampler: sampler, kvBytes: kvBytes,
-                    continuation: continuation))
+                    continuation: continuation,
+                    progress: DecodeProgress.counter))
             startBatchWorkerIfIdle()
             return true
         } catch {
@@ -1625,6 +1620,7 @@ extension MLXLLMModule {
         do {
             try await InferenceGate.shared.withExclusiveExecution {
                 await container.perform { ctx in
+                    for p in batch { p.progress?.recordPromptTokens(p.promptCount) }
                     let gen = BatchGenerator(model: ctx.model, defaultMaxTokens: 1)
                     let uids = gen.insert(
                         prompts: batch.map(\.promptTokens),

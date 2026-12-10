@@ -58,8 +58,7 @@ public protocol DecodeProgressCounter: AnyObject, Sendable {
     /// poll this each iteration and `break`. Default: `false`.
     var isCancelled: Bool { get }
 
-    /// The prompt passed the prefill ceiling and will be prefilled with
-    /// `count` tokens. Lets the serve path meter a generation that ends
+    /// Prefill of a `count`-token prompt is starting. Lets the serve path meter a generation that ends
     /// before its terminal `.usage` arrives (#248, #219). Default: no-op.
     func recordPromptTokens(_ count: Int)
 }

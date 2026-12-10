@@ -53,7 +53,9 @@ public final class HeartbeatCounter: @unchecked Sendable, DecodeProgressCounter 
         lock.withLock { reported }
     }
 
-    /// Tokens consumed so far: the admitted prompt plus decoded tokens.
+    /// Tokens consumed so far: the prefilled prompt plus decoded tokens. A
+    /// lower bound: the drain counts `.text` chunks, which can carry several
+    /// tokens, and a free tool call's argument tokens arrive as one event.
     public var progressUsage: TokenUsage {
         lock.withLock {
             TokenUsage(promptTokens: promptTokens, completionTokens: tokens)

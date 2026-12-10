@@ -47,7 +47,7 @@ final class ChatFailureTests: XCTestCase {
             u)
     }
 
-    func testFailureBeforeDecodeMetersNothing() {
+    func testFailureWithNoUsageOrPrefillMetersNothing() {
         XCTAssertNil(ChatFailure.usageToMeter(reported: .zero, progress: .zero))
     }
 
