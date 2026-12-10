@@ -247,6 +247,21 @@ final class GovernorRequestBindingTests: XCTestCase {
         XCTAssertEqual(resident, "small")
     }
 
+    // A non-blocking cold load binds the model the caller names even when
+    // nothing staged it on the module.
+    func testAwaitLoadBindsNamedModelWithoutStaging() async throws {
+        let m = Slot(models: ["a", "b"], estimates: ["a": 100, "b": 100])
+        let gov = MemoryGovernor(totalBudgetBytes: 1_000)
+        await gov.register(m, evictable: true)
+
+        let status = try await gov.awaitLoad(
+            .textEmbedding, model: "b", within: 10)
+
+        XCTAssertEqual(status, .loaded)
+        let resident = await m.residentModelId()
+        XCTAssertEqual(resident, "b")
+    }
+
     // #231 item 6 — a finished rebind leaves no queued turn behind.
     func testRebindTailIsClearedAfterRebind() async throws {
         let m = Slot(models: ["a", "b"], estimates: ["a": 100, "b": 200])
