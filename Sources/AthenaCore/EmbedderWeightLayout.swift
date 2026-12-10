@@ -16,6 +16,9 @@ public enum EmbedderWeightLayout {
 
     /// Weight keys of `<dir>/model.safetensors` (header read only) or, for a
     /// sharded checkpoint, of its index. nil when neither is readable.
+    /// Only these two layouts are recognized: any other layout returns nil,
+    /// the check fails open, and an unprefixed export in it still fails deep
+    /// in the substrate loader with `keyNotFound`.
     static func weightKeys(in dir: URL) -> [String]? {
         let index = dir.appendingPathComponent("model.safetensors.index.json")
         if let data = try? Data(contentsOf: index),
