@@ -1,8 +1,8 @@
 import AthenaCore
 
-/// Error classification and failure metering for the blocking chat
-/// collect path (`/v1/chat/completions`), kept MLX-free so tests can pin
-/// it (ADR 008).
+/// Error classification for the blocking `/v1/chat/completions` path, and
+/// the failure-metering decision of the shared blocking collect (used by
+/// `/v1/messages` too). MLX-free so tests can pin it (ADR 008).
 public enum ChatFailure {
     /// HTTP status and `{"error":{"message","type","code"}}` fields for one
     /// failed chat request.

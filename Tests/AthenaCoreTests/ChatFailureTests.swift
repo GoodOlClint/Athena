@@ -27,7 +27,15 @@ final class ChatFailureTests: XCTestCase {
         let f = ChatFailure.envelope(for: Boom())
         XCTAssertEqual(f.status, 500)
         XCTAssertEqual(f.code, "module_load_failed")
+        XCTAssertEqual(f.message, "Module llm failed to load.")
         XCTAssertNotNil(f.logDetail)
+    }
+
+    func testClassifiedErrorPassesThroughItsOwnMessage() {
+        let e = AthenaError.moduleLoadFailed(
+            .llm, model: "m", reason: "r", cause: nil)
+        XCTAssertNotEqual(e.message, e.clientMessage)
+        XCTAssertEqual(ChatFailure.envelope(for: e).message, e.message)
     }
 
     func testFailureAfterDecodeMetersReportedUsage() {

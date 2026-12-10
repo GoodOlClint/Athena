@@ -829,10 +829,9 @@ extension AthenaServer {
                         case .startsInReasoning(let b):
                             c.startsInReasoning = b
                         case .error(let athenaErr):
-                            // M49.5.2 — re-throw the classified error so the
-                            // HTTP layer's `do { ... } catch let e as AthenaError`
-                            // returns the right status/code instead of a 200
-                            // with the error text in the chat content.
+                            // M49.5.2 — re-throw so the caller returns the
+                            // error's status/code, never a 200 carrying the
+                            // error text as chat content.
                             if let u = ChatFailure.usageToMeter(
                                 afterFailure: c.usage)
                             {
