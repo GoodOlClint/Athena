@@ -1370,6 +1370,7 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
             // temp>0. blockSize 4 matches the mlx-vlm default.
             // ponytail: blockSize is the substrate default; expose `mtp_block_size`
             // only if a measured speedup justifies a tuning knob.
+            DecodeProgress.counter?.recordPromptTokens(lmInput.text.tokens.size)
             if (requestSpeculative ?? params.speculative),
                 let drafterBox = mtpDrafterModel
             {
@@ -1539,7 +1540,8 @@ extension MLXLLMModule {
                     uid: uid, promptTokens: promptTokens,
                     promptCount: promptTokens.count, maxTokens: cap,
                     sampler: sampler, kvBytes: kvBytes,
-                    continuation: continuation))
+                    continuation: continuation,
+                    progress: DecodeProgress.counter))
             startBatchWorkerIfIdle()
             return true
         } catch {
@@ -1618,6 +1620,7 @@ extension MLXLLMModule {
         do {
             try await InferenceGate.shared.withExclusiveExecution {
                 await container.perform { ctx in
+                    for p in batch { p.progress?.recordPromptTokens(p.promptCount) }
                     let gen = BatchGenerator(model: ctx.model, defaultMaxTokens: 1)
                     let uids = gen.insert(
                         prompts: batch.map(\.promptTokens),

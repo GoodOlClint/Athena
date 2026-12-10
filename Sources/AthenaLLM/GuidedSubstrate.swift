@@ -84,6 +84,7 @@ enum GuidedSubstrate {
         sink: LogprobSink? = nil
     ) throws -> [Int] {
         let input = LMInput(tokens: MLXArray(promptTokens.map { Int32($0) }))
+        DecodeProgress.counter?.recordPromptTokens(promptTokens.count)
         let processor = GuidedLogitProcessor(
             guide: guide, vocab: vocab, sink: sink)
         var iterator = try TokenIterator(
