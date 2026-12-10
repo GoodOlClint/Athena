@@ -51,7 +51,7 @@ final class EmbeddingInputCeilingTests: XCTestCase {
 
     /// #253 — camembert and xlm-roberta-xl share RoBERTa's padding offset.
     /// The pinned substrate cannot load either type yet; the offset applies
-    /// once it can.
+    /// once the substrate loads them with padding-aware position ids.
     func testRobertaFamilyVariantsReserveTheSameOffset() throws {
         for type in ["camembert", "xlm-roberta-xl"] {
             let reserved = MLXEmbeddingModule.reservedPositions(
@@ -79,13 +79,13 @@ final class EmbeddingInputCeilingTests: XCTestCase {
         }
     }
 
-    private func robertaModelDir() throws -> URL {
+    private func modelDir(_ name: String, type: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("emb-\(UUID().uuidString)/rob")
+            .appendingPathComponent("emb-\(UUID().uuidString)/\(name)")
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         try Data(
-            #"{"model_type":"roberta","pad_token_id":1,"max_position_embeddings":514}"#
+            #"{"model_type":"\#(type)","pad_token_id":1,"max_position_embeddings":514}"#
                 .utf8
         ).write(to: dir.appendingPathComponent("config.json"))
         return dir
@@ -95,7 +95,7 @@ final class EmbeddingInputCeilingTests: XCTestCase {
     /// reads the stored value, so it neither re-reads `config.json` nor loses
     /// the offset when the store entry disappears after the load.
     func testPositionOffsetIsReadOnceAtLoad() async throws {
-        let dir = try robertaModelDir()
+        let dir = try modelDir("rob", type: "roberta")
         defer {
             try? FileManager.default.removeItem(
                 at: dir.deletingLastPathComponent())
@@ -105,8 +105,7 @@ final class EmbeddingInputCeilingTests: XCTestCase {
             modelStoreRoot: dir.deletingLastPathComponent(),
             readConfig: { counter.read($0) })
 
-        let reserved = await m.reservedPositions(inModelAt: dir)
-        await m.bindResident("rob", reservedPositions: reserved)
+        await m.bindResident("rob", from: dir)
         XCTAssertEqual(counter.count, 1)
         try FileManager.default.removeItem(at: dir)
         let first = await m.residentPositionOffset()
@@ -129,9 +128,32 @@ final class EmbeddingInputCeilingTests: XCTestCase {
                     model: "FacebookAI/roberta-base"))
             XCTFail("expected the off-store load to be refused")
         } catch let e as AthenaError {
-            XCTAssertEqual(e.code, "module_load_failed")
-            XCTAssertEqual(e.failedModel, "FacebookAI/roberta-base")
+            guard case .moduleLoadFailed(_, let model, let reason, _) = e else {
+                return XCTFail("expected moduleLoadFailed, got \(e)")
+            }
+            XCTAssertEqual(model, "FacebookAI/roberta-base")
+            XCTAssertTrue(reason.contains("not in the model store"), reason)
         }
         XCTAssertEqual(counter.count, 0)
+    }
+
+    /// #253 — each load replaces the offset: a RoBERTa model then a BERT
+    /// model in the same slot reserve 2 then 0 positions.
+    func testRebindReplacesThePositionOffset() async throws {
+        let rob = try modelDir("rob", type: "roberta")
+        let bert = try modelDir("bert", type: "bert")
+        defer {
+            for d in [rob, bert] {
+                try? FileManager.default.removeItem(
+                    at: d.deletingLastPathComponent())
+            }
+        }
+        let m = MLXEmbeddingModule()
+        await m.bindResident("rob", from: rob)
+        let first = await m.residentPositionOffset()
+        XCTAssertEqual(first, 2)
+        await m.bindResident("bert", from: bert)
+        let second = await m.residentPositionOffset()
+        XCTAssertEqual(second, 0)
     }
 }

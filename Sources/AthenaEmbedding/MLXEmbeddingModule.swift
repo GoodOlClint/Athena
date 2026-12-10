@@ -11,10 +11,9 @@ import Tokenizers
 /// sentence-embedding model through the substrate's `MLXEmbedders`
 /// (`EmbedderModelContainer`) and produces L2-normalized vectors.
 ///
-/// Sourcing mirrors the LLM module: a Hugging Face id resolved through
-/// the Hub downloader into the HF cache (the cache root — SSD when
-/// mounted, else the local drive — is selected by the serve entrypoint
-/// via `HF_HOME`, so this module stays location-agnostic).
+/// Sourcing mirrors the LLM module: a model loads only from its local
+/// model-store directory (a bare store name or a full HF id resolving to the
+/// `pull`-created symlink into the HF cache); inference never downloads.
 ///
 /// Memory accounting is a fixed pre-load estimate (the weights aren't on
 /// disk until the first download, so there is nothing to size); live
@@ -217,10 +216,9 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
             throw AthenaError.unsupportedEmbeddingModel(
                 model: id, detail: "\(reason); \(guidance)")
         }
-        // One snapshot for both the weights and the position offset, so an
-        // alias retargeted during the load cannot pair them across models.
+        // One resolved snapshot for both the weights and the position offset,
+        // so an alias retargeted during the load cannot pair them across models.
         let snapshot = dir.resolvingSymlinksInPath()
-        let reserved = reservedPositions(inModelAt: snapshot)
         do {
             let loaded =
                 try await EmbedderModelFactory.shared.loadContainer(
@@ -230,7 +228,7 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
                     using: #huggingFaceTokenizerLoader(),
                     configuration: ModelConfiguration(directory: snapshot))
             container = loaded
-            bindResident(id, reservedPositions: reserved)
+            bindResident(id, from: snapshot)
             // Sum `nbytes` over every parameter array — the substrate's
             // wired-memory.md calls this "the most accurate approach"
             // and the measurements there put it within ~MB of MLX's own
@@ -303,17 +301,17 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
             padTokenId: (obj["pad_token_id"] as? NSNumber)?.intValue)
     }
 
-    /// Record `id` as the resident model, with the position offset read from
-    /// the snapshot it loaded.
-    func bindResident(_ id: String, reservedPositions: Int) {
+    /// Record `id`, loaded from the resolved `snapshot`, as the resident
+    /// model, with that snapshot's position offset.
+    func bindResident(_ id: String, from snapshot: URL) {
         residentId = id
-        residentReservedPositions = reservedPositions
+        residentReservedPositions = reservedPositions(inModelAt: snapshot)
         plan.loadSucceeded(id)
     }
 
     /// The resident model's position offset, as the embed path applies it.
     func residentPositionOffset() -> Int {
-        residentId == nil ? 0 : residentReservedPositions
+        residentReservedPositions
     }
 
     static func checkInputLengths(
