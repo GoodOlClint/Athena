@@ -17,6 +17,19 @@ public enum ModelPull {
                 return "'\(id)' has \(problem); \(guidance)"
             }
         }
+
+        /// The `{message,type,code}` the daemon's pull surfaces return; the
+        /// `invalid_request_error` type is what makes `/ui/api/model_pull`
+        /// answer 400.
+        public var envelope: (message: String, type: String, code: String) {
+            switch self {
+            case .noLoadableWeights:
+                return (
+                    "pull refused: \(ModelPull.friendlyError(self))", "invalid_request_error",
+                    "no_loadable_weights"
+                )
+            }
+        }
     }
 
     /// Repo-relative file paths of `id`; the default asks the Hub.
@@ -35,9 +48,33 @@ public enum ModelPull {
         guard let repo = HuggingFace.Repo.ID(rawValue: id) else {
             throw ModelStoreOps.OpError.invalidName(id)
         }
-        let client = HuggingFace.HubClient(session: AthenaProxy.proxiedURLSession())
-        return try await client.listFiles(in: repo, revision: revision ?? "main")
+        return try await hubListing(
+            HuggingFace.HubClient(session: AthenaProxy.proxiedURLSession()),
+            repo: repo, revision: revision)
+    }
+
+    private static func hubListing(
+        _ client: HuggingFace.HubClient, repo: HuggingFace.Repo.ID, revision: String?
+    ) async throws -> [String] {
+        try await client.listFiles(in: repo, revision: revision ?? "main")
             .filter { $0.type == .file }.map(\.path)
+    }
+
+    /// Why `files` carries no weights the checkpoint's loader opens, or nil.
+    /// The modality is asked for only when the listing lacks a Whisper
+    /// weight file, the one case where it changes the answer.
+    static func weightRefusal(
+        id: String, files: [String], modality: () async -> ModelModality?
+    ) async -> PullError? {
+        guard
+            WeightFiles.listingProblem(
+                files: files, modality: .transcription(.whisper)) != nil
+        else { return nil }
+        let probed = await modality()
+        guard let problem = WeightFiles.listingProblem(files: files, modality: probed)
+        else { return nil }
+        return .noLoadableWeights(
+            id: id, problem: problem, guidance: WeightFiles.guidance(modality: probed))
     }
 
     /// `progress` (0…1 download fraction) is optional — default nil
@@ -51,12 +88,16 @@ public enum ModelPull {
     /// granularity — completed shards are never re-fetched. (An
     /// interrupted file still restarts; true byte-level resume needs the
     /// substrate to persist the partial.) `onRetry` lets the caller
-    /// surface the wait; the daemon/queue path passes nil.
+    /// surface the wait; the daemon/queue path passes nil. A caller that
+    /// already ran `ModelPreflight.inspect` passes its `preflight` verdict,
+    /// and the weight gate reuses that listing and modality instead of
+    /// fetching them again.
     public static func pull(
         id: String, revision: String? = nil, into storeRoot: URL,
+        preflight: ModelPreflight.Verdict? = nil,
         progress: (@Sendable (ModelOpProgress) -> Void)? = nil,
         maxAttempts: Int = 5,
-        listFiles: FileLister = ModelPull.hubFileLister,
+        listFiles: FileLister? = nil,
         modality: ModalityProbe = ModelPull.hubModality,
         onRetry: (
             @Sendable (
@@ -78,16 +119,23 @@ public enum ModelPull {
         }
         // Best-effort: a listing failure (offline/gated) is left to the download
         // below, which has its own retry and error reporting.
-        if let files = try? await listFiles(id, revision) {
-            let generic = WeightFiles.listingProblem(files: files, modality: nil)
-            let probed = generic == nil ? await modality(id, revision) : nil
-            if let problem = generic
-                ?? WeightFiles.listingProblem(files: files, modality: probed)
-            {
-                throw PullError.noLoadableWeights(
-                    id: id, problem: problem,
-                    guidance: WeightFiles.guidance(modality: probed))
-            }
+        let files: [String]?
+        if let preflight {
+            files = preflight.files
+        } else if let listFiles {
+            files = try? await listFiles(id, revision)
+        } else {
+            files = try? await hubListing(client, repo: repo, revision: revision)
+        }
+        if let files,
+            let refusal = await weightRefusal(
+                id: id, files: files,
+                modality: {
+                    if let preflight { return preflight.support.modality }
+                    return await modality(id, revision)
+                })
+        {
+            throw refusal
         }
         while true {
             do {

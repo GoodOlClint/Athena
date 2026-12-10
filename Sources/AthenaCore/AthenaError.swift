@@ -331,11 +331,12 @@ public enum AthenaError: Error, Sendable, Equatable {
         return nil
     }
 
-    /// The client body text: a load failure that names its model and carries
-    /// no safe `cause` names the model; one with a `cause` keeps the cause.
+    /// The client body text: a load failure that names its model names it,
+    /// followed by the safe `cause` when there is one.
     public var clientMessage: String {
-        if case .moduleLoadFailed(let module, let model?, _, nil) = self, !model.isEmpty {
-            return "Module \(module.rawValue) failed to load model '\(model)'."
+        if case .moduleLoadFailed(let module, let model?, _, let cause) = self, !model.isEmpty {
+            return "Module \(module.rawValue) failed to load model '\(model)'"
+                + (cause.map { ": \($0)" } ?? ".")
         }
         return message
     }

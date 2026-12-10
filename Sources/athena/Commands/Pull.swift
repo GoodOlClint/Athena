@@ -23,7 +23,7 @@ struct Pull: AsyncParsableCommand {
 
     @Flag(
         help: ArgumentHelp(
-            "Dry run: fetch only the model's config and report whether Athena "
+            "Dry run: fetch only the model's config and file listing and report whether Athena "
                 + "can load it (modality + loadability). Downloads no weights, "
                 + "touches no daemon. Exits non-zero if unsupported."))
     var check = false
@@ -70,9 +70,9 @@ struct Pull: AsyncParsableCommand {
         // proceed silently on `.loadable`. The gate is best-effort: a preflight
         // fetch error (offline/404/gated) is NOT fatal here — the normal pull
         // below has its own retry + error reporting and will surface it.
-        if let support = try? await ModelPreflight.check(
+        let preflight = try? await ModelPreflight.inspect(
             id: model, revision: revision)
-        {
+        if let support = preflight?.support {
             switch ModelPreflight.gate(support, id: model) {
             case .proceed:
                 break
@@ -87,7 +87,7 @@ struct Pull: AsyncParsableCommand {
                 throw ExitCode.failure
             }
         }
-        try await pullOne(id: model, into: root)
+        try await pullOne(id: model, into: root, preflight: preflight)
 
         // ADR 032 — `--with-drafter`: also fetch the target's paired MTP
         // speculative drafter if one is mapped. The seed map alone (no data_dir)
@@ -110,14 +110,16 @@ struct Pull: AsyncParsableCommand {
 
     /// Pull one HF id into `root` with a progress bar + retry reporting. Throws
     /// `ExitCode.failure` (already messaged) on failure.
-    private func pullOne(id: String, into root: URL) async throws {
+    private func pullOne(
+        id: String, into root: URL, preflight: ModelPreflight.Verdict? = nil
+    ) async throws {
         print("pulling \(id) …")
         // Ollama-style multi-row renderer (audit §2): one row per shard on a
         // TTY, plain summary off-TTY. Fed by the ModelOpProgress enum.
         let r = ModelOpRenderer(label: id)
         do {
             let dest = try await ModelPull.pull(
-                id: id, into: root,
+                id: id, into: root, preflight: preflight,
                 progress: { p in
                     switch p {
                     case let .download(f, b, t):

@@ -20,7 +20,8 @@ import Foundation
 /// reality (ADR 021 decision 3): the module loaders refuse `.unsupported`
 /// packaging with a cause-naming 4xx (not an opaque 500), `convert` redirects
 /// the non-convertible audio modalities to `pull`, and the `pull` preflight
-/// classifies from a config-only pre-fetch before any multi-GB download.
+/// classifies from a metadata-only pre-fetch (config files + the repo file
+/// listing) before any multi-GB download.
 ///
 /// **Honesty boundary (ADR 021 decision 4):** a config-only verdict proves
 /// routing + packaging — that Athena will route the checkpoint and the loader's

@@ -46,18 +46,47 @@ public enum ModelPreflight {
         }
     }
 
+    /// Config fetch + classify for `id`; the default asks the Hub.
+    public typealias Classifier =
+        @Sendable (_ id: String, _ revision: String?) async throws -> ModelSupport
+
+    public static let hubClassifier: Classifier = { id, revision in
+        try await classify(id: id, revision: revision)
+    }
+
+    /// The verdict plus the file listing it was judged against (nil when the
+    /// listing could not be fetched), so `ModelPull.pull` need not fetch
+    /// either again.
+    public struct Verdict: Sendable, Equatable {
+        public let support: ModelSupport
+        public let files: [String]?
+    }
+
     /// Metadata-only HF pre-fetch (config files + repo file listing) +
-    /// classify. Downloads no weights, then returns the `ModelSupport`
-    /// verdict. The config file set
+    /// classify. Downloads no weights. The config file set is the one
     /// `convert`'s pre-fetch grabs, so sentence-transformers markers (which
-    /// live outside `config.json`) are available to the classifier (R4).
+    /// live outside `config.json`) are available to the classifier (R4). A
+    /// listing failure (offline, gated) leaves the config-only verdict.
+    public static func inspect(
+        id: String, revision: String? = nil,
+        listFiles: ModelPull.FileLister = ModelPull.hubFileLister,
+        classify: Classifier = ModelPreflight.hubClassifier
+    ) async throws -> Verdict {
+        let support = try await classify(id, revision)
+        guard let files = try? await listFiles(id, revision) else {
+            return Verdict(support: support, files: nil)
+        }
+        return Verdict(support: applyListing(support, files: files), files: files)
+    }
+
     public static func check(
         id: String, revision: String? = nil,
-        listFiles: ModelPull.FileLister = ModelPull.hubFileLister
+        listFiles: ModelPull.FileLister = ModelPull.hubFileLister,
+        classify: Classifier = ModelPreflight.hubClassifier
     ) async throws -> ModelSupport {
-        let support = try await classify(id: id, revision: revision)
-        guard let files = try? await listFiles(id, revision) else { return support }
-        return applyListing(support, files: files)
+        try await inspect(
+            id: id, revision: revision, listFiles: listFiles, classify: classify
+        ).support
     }
 
     /// Config-only fetch + classify (no weights, no file listing).
