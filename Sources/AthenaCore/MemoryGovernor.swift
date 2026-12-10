@@ -761,8 +761,8 @@ public actor MemoryGovernor {
     /// `rebind`) under the same admission and reconcile as a cold load, so a
     /// slot admitted for a small model cannot swap in a large one unchecked
     /// and `residentBytes` follows the resident model. Rebinds of one slot run
-    /// one at a time; a no-op rebind (target already resident) just runs
-    /// `perform`.
+    /// one at a time; a no-op rebind (target already resident) returns
+    /// without running `perform`.
     public func rebind(
         _ id: ModuleID, to model: String?,
         perform: @Sendable () async throws -> Void

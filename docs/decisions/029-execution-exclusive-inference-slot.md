@@ -61,7 +61,7 @@ This also resolves **M1** (the streaming-cancellation backstop) as a rider: add 
 
 ## Rejected alternatives
 
-- **A noncopyable (`~Copyable`) admission ticket that every load and swap must hold** (evaluated 2026-12-10 for #217, rejected; recorded in #281). The governor's `perform` is an escaping `@Sendable` closure and the LLM decode runs in an `AsyncStream` Task; neither can carry a noncopyable value without boxing it in a class, which drops the guarantee. It changes `ModelSelectable.rebind` across about 10 conformers. It does not close the remaining #217 race (another governed swap lands between admission and the gate), which is a runtime ordering problem a type cannot express. Admission cannot move inside the gate instead: the cache-reclaim rung and victim teardown both take the gate, and the gate is not reentrant, so that deadlocks.
+- **A noncopyable (`~Copyable`) admission ticket that every load and swap must hold** (evaluated 2026-12-10 for #217, rejected; recorded in #281). The LLM decode runs in an escaping `AsyncStream` Task, which cannot capture a noncopyable value without boxing it in a class, and boxing drops the guarantee. (The governor's `perform` is non-escaping and could carry one, so it is not the barrier.) It changes `ModelSelectable.rebind` across about 10 conformers. It does not close the remaining #217 race (another governed swap lands between admission and the gate), which is a runtime ordering problem a type cannot express. Admission cannot move inside the gate instead: the cache-reclaim rung and victim teardown both take the gate, and the gate is not reentrant, so that deadlocks.
 
 ## Open questions (resolve in review)
 
