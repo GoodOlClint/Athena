@@ -127,7 +127,7 @@ public enum ModelConvert {
             useLatest: false,
             progressHandler: { _ in })
         if let redirect = convertRedirect(
-            for: ModelSupport.detect(in: meta), id: id)
+            for: ModelSupport.detect(in: meta, files: nil), id: id)
         {
             throw redirect
         }

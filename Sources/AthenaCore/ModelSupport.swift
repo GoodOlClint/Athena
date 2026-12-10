@@ -145,6 +145,9 @@ extension ModelSupport {
         /// Whether an embedding checkpoint's weights sit at the top level
         /// with no `model.` prefix, which the substrate loader requires (#205).
         public var embedderWeightsUnprefixed: Bool
+        /// Repo-relative file paths of the checkpoint, or nil when only its
+        /// config is known (a metadata-only pre-fetch).
+        public var files: [String]?
 
         public init(
             info: ModelConfigInfo = ModelConfigInfo(),
@@ -152,7 +155,8 @@ extension ModelSupport {
             hasSentenceTransformerMarkers: Bool = false,
             whisperNVocab: Int? = nil,
             hasJointVocabulary: Bool = false,
-            embedderWeightsUnprefixed: Bool = false
+            embedderWeightsUnprefixed: Bool = false,
+            files: [String]? = nil
         ) {
             self.info = info
             self.transcription = transcription
@@ -160,6 +164,7 @@ extension ModelSupport {
             self.whisperNVocab = whisperNVocab
             self.hasJointVocabulary = hasJointVocabulary
             self.embedderWeightsUnprefixed = embedderWeightsUnprefixed
+            self.files = files
         }
     }
 
@@ -178,7 +183,8 @@ extension ModelSupport {
         case .whisper:
             return ModelSupport(
                 modality: .transcription(.whisper),
-                loadability: whisperLoadability(nVocab: probe.whisperNVocab))
+                loadability: whisperLoadability(
+                    nVocab: probe.whisperNVocab, files: probe.files))
         case .parakeet:
             return ModelSupport(
                 modality: .transcription(.parakeet),
@@ -256,9 +262,18 @@ extension ModelSupport {
     /// Whisper loadability: the decoder's special-token ids are pinned to the
     /// large-v3 family (vocab 51866); any other vocab silently mis-decodes, so
     /// it is refused at the packaging layer (ND2 — the loader already enforces
-    /// this; ModelSupport surfaces it pre-load too).
-    static func whisperLoadability(nVocab: Int?) -> Loadability {
-        if nVocab == 51866 { return .loadable }
+    /// this; ModelSupport surfaces it pre-load too). When `files` is known,
+    /// the loader's weight-file rule (`WeightFiles`) applies too.
+    static func whisperLoadability(nVocab: Int?, files: [String]?) -> Loadability {
+        if nVocab == 51866 {
+            guard let files,
+                let problem = WeightFiles.listingProblem(
+                    files: files, modality: .transcription(.whisper))
+            else { return .loadable }
+            return .unsupported(
+                reason: problem,
+                guidance: WeightFiles.guidance(modality: .transcription(.whisper)))
+        }
         let have = nVocab.map(String.init) ?? "an unspecified vocabulary"
         return .unsupported(
             reason:
@@ -306,10 +321,19 @@ extension ModelSupport {
         + "(Sortformer or pyannote), and speaker-embedding models"
 
     /// Read the routing-relevant fields from `<dir>/config.json` (+ ST marker
-    /// files) and classify. Store-entry symlinks are resolved first, like the
-    /// detectors it composes. MLX-free `JSONSerialization`; missing fields ⇒
-    /// the conservative default.
+    /// files) and classify, judging the weight files the directory holds.
+    /// Store-entry symlinks are resolved first, like the detectors it
+    /// composes. MLX-free `JSONSerialization`; missing fields ⇒ the
+    /// conservative default.
     public static func detect(in dir: URL) -> ModelSupport {
+        let resolved = dir.resolvingSymlinksInPath()
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: resolved.path)) ?? []
+        return detect(in: resolved, files: names)
+    }
+
+    /// `detect(in:)` with the checkpoint's file listing supplied: a Hub
+    /// listing for a metadata-only snapshot, or nil when it is unknown.
+    public static func detect(in dir: URL, files: [String]?) -> ModelSupport {
         let resolved = dir.resolvingSymlinksInPath()
         let cfg = resolved.appendingPathComponent("config.json")
         let dict: [String: Any] =
@@ -340,6 +364,6 @@ extension ModelSupport {
                 info: info, transcription: ta,
                 hasSentenceTransformerMarkers: hasST,
                 whisperNVocab: nVocab, hasJointVocabulary: hasJoint,
-                embedderWeightsUnprefixed: unprefixed))
+                embedderWeightsUnprefixed: unprefixed, files: files))
     }
 }

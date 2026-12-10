@@ -76,7 +76,7 @@ public enum ModelPreflight {
             ],
             useLatest: false,
             progressHandler: { _ in })
-        return ModelSupport.detect(in: meta)
+        return ModelSupport.detect(in: meta, files: nil)
     }
 
     /// Downgrades a verdict to `.unsupported` when the repo listing carries no

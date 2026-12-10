@@ -218,3 +218,61 @@ extension WeightFilesTests {
         XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("sharded").path))
     }
 }
+
+extension WeightFilesTests {
+    func testDetectRefusesWhisperDirWithoutLoaderWeightFile() throws {
+        let d = try whisperDir(weights: ["foo.safetensors"])
+        defer { try? FileManager.default.removeItem(at: d) }
+        let s = ModelSupport.detect(in: d)
+        XCTAssertEqual(s.modality, .transcription(.whisper))
+        guard case let .unsupported(reason, guidance) = s.loadability else {
+            return XCTFail("expected .unsupported, got \(s.loadability)")
+        }
+        for name in WeightFiles.whisperNames {
+            XCTAssertTrue(reason.contains(name), reason)
+            XCTAssertTrue(guidance.contains(name), guidance)
+        }
+        XCTAssertTrue(reason.contains("foo.safetensors"), reason)
+    }
+
+    func testDetectKeepsWhisperDirWithWeightsSafetensorsLoadable() throws {
+        let d = try whisperDir(weights: ["weights.safetensors"])
+        defer { try? FileManager.default.removeItem(at: d) }
+        XCTAssertEqual(ModelSupport.detect(in: d).loadability, .loadable)
+    }
+
+    func testDetectWithUnknownListingLeavesWhisperVerdictToConfig() throws {
+        let d = try whisperDir(weights: [])
+        defer { try? FileManager.default.removeItem(at: d) }
+        XCTAssertEqual(ModelSupport.detect(in: d, files: nil).loadability, .loadable)
+        if case .loadable = ModelSupport.detect(in: d).loadability {
+            XCTFail("a local dir with no weights must not classify .loadable")
+        }
+    }
+
+    func testTranscriptionLoadOfWhisperWithoutLoaderWeightFileIs400() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfroute-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let d = try whisperDir(weights: ["foo.safetensors"])
+        try Data(
+            #"{"model_type":"whisper","n_mels":128,"n_audio_ctx":1500,"n_audio_state":1280,"n_audio_head":20,"n_audio_layer":32,"n_vocab":51866,"n_text_ctx":448,"n_text_state":1280,"n_text_head":20,"n_text_layer":4}"#
+                .utf8
+        ).write(to: d.appendingPathComponent("config.json"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: d, to: root.appendingPathComponent("whisper-foo"))
+
+        let mod = MLXTranscriptionModule(modelStoreRoot: root)
+        var thrown: (any Error)?
+        do { try await mod.rebind(to: "whisper-foo") } catch { thrown = error }
+        guard let thrown else { return XCTFail("load must refuse") }
+        let e = AthenaError.classify(thrown, module: .transcription)
+        XCTAssertEqual(e.httpStatus, 400, "\(e)")
+        XCTAssertEqual(e.type, "invalid_request_error")
+        XCTAssertEqual(e.code, "unsupported_transcription_arch")
+        let msg = e.clientMessage
+        XCTAssertTrue(msg.contains("whisper-foo"), msg)
+        for name in WeightFiles.whisperNames { XCTAssertTrue(msg.contains(name), msg) }
+        XCTAssertFalse(msg.contains("/"), "no paths or repo ids in a client body: \(msg)")
+    }
+}
