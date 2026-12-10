@@ -246,6 +246,7 @@ final class ModelSupportTests: XCTestCase {
         let dir = try writeConfig(
             #"{"model_type":"whisper","n_vocab":51866}"#)
         defer { try? FileManager.default.removeItem(at: dir) }
+        try Data().write(to: dir.appendingPathComponent("weights.safetensors"))
         let s = ModelSupport.detect(in: dir)
         XCTAssertEqual(s.modality, .transcription(.whisper))
         XCTAssertEqual(s.loadability, .loadable)

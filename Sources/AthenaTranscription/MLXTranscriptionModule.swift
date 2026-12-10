@@ -149,7 +149,7 @@ public actor MLXTranscriptionModule: TranscriptionModule, ModelSelectable {
             engine = nil
             residentId = nil
             throw AthenaError.moduleLoadFailed(
-                .transcription,
+                .transcription, model: canonical,
                 reason: "whisper \(canonical): \(error)",
                 cause: (error as? WhisperLoader.LoadError)?.clientCause)
         }
@@ -184,7 +184,7 @@ public actor MLXTranscriptionModule: TranscriptionModule, ModelSelectable {
             engine = nil
             residentId = nil
             throw AthenaError.moduleLoadFailed(
-                .transcription,
+                .transcription, model: canonical,
                 reason: "parakeet \(canonical): \(error)")
         }
     }

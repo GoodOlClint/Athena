@@ -2,8 +2,8 @@
 
 *"Will this model work before I pull it?"* Athena answers that for **every
 modality it serves** — chat (LLM/vision), embeddings, transcription,
-diarization, and speaker-embedding — from a **config-only** check, before any
-multi-GB download. This is ADR 021 (M77).
+diarization, and speaker-embedding — from a **metadata-only** check (the config
+files plus the repo's file listing), before any multi-GB download. This is ADR 021 (M77).
 
 ## The one predicate
 
@@ -26,10 +26,10 @@ a packaging check, distinct from family, that asks whether the fields the
 
 | Modality | Loadable when… |
 |---|---|
-| transcription / whisper | `model_type: whisper` **and** `n_vocab == 51866` (the decoder is pinned to the large-v3 family) |
+| transcription / whisper | `model_type: whisper` **and** `n_vocab == 51866` (the decoder is pinned to the large-v3 family) **and**, when the file list is known (a store directory, or the repo listing at preflight), a `weights.safetensors` or `model.safetensors` weight file. Sharded Whisper checkpoints (`model-*.safetensors` + index) are refused by design for now: the Whisper loader opens one file |
 | transcription / parakeet | the NeMo `joint.vocabulary` array is present (a transformers-format Parakeet without it is **not** loadable) |
 | diarization | a Sortformer or pyannote-segmentation `model_type` |
-| embedding | sentence-transformers markers or an embedder-only `model_type`; a `gemma3_text` export must also carry its backbone weights under the `model.` key prefix (the upstream sentence-transformers layout stores them at the top level and is **not** loadable: `400 unsupported_embedding_model`). `pull --check` is config-only and cannot see weight keys, so this one is refused at load, not at preflight |
+| embedding | sentence-transformers markers or an embedder-only `model_type`; a `gemma3_text` export must also carry its backbone weights under the `model.` key prefix (the upstream sentence-transformers layout stores them at the top level and is **not** loadable: `400 unsupported_embedding_model`). `pull --check` reads metadata and a file listing, not weight keys, so this one is refused at load, not at preflight |
 | speaker-embedding | a WeSpeaker `model_type` |
 | generative / vision | **best-effort** — classified, but architecture coverage is inherited from the substrate, so loadability is `unknown` (the loader is the authority) |
 
@@ -38,17 +38,26 @@ what actually happens:
 
 - **Module loaders** refuse an unsupported packaging with a cause-naming **4xx**
   (e.g. a transformers-format Parakeet → `400 unsupported_transcription_arch`
-  naming the missing `joint.vocabulary`), instead of an opaque 500.
+  naming the missing `joint.vocabulary`; a Whisper store entry with neither
+  `weights.safetensors` nor `model.safetensors` → the same 400 naming both
+  files), instead of an opaque 500.
 - **`athena convert`** redirects the source-precision modalities (embedding,
   transcription, diarization, speaker-embedding) to `pull` — `convert` only
   quantizes generative and vision models.
-- **`athena pull`** runs a config-only preflight (below).
+- **`athena pull`** runs a metadata-only preflight (below).
 
 ## `athena pull --check`
 
-A **dry run**: fetch only the model's config, classify it, print the verdict,
-download nothing. Exits non-zero when the packaging is unsupported, so scripts
-can gate on it.
+A **dry run**: fetch only the model's config files and the repo's file listing,
+classify, print the verdict, download nothing. Exits non-zero when the packaging
+is unsupported, so scripts can gate on it.
+
+The file listing adds one refusal class the config cannot show: a repo with no
+weights Athena can load. That is a repo with no `*.safetensors` file at all (for
+example `.npz`-only weights, which Athena does not convert), or a Whisper repo
+whose safetensors files include neither `weights.safetensors` nor
+`model.safetensors`. If the listing cannot be fetched (offline, a gated repo),
+the verdict falls back to the config alone.
 
 ```console
 $ athena pull mlx-community/whisper-large-v3-turbo --check
@@ -84,7 +93,18 @@ A plain `athena pull` runs the same check first and:
 - **proceeds silently** on `loadable`.
 
 The gate is best-effort: if the preflight fetch itself fails (offline, a 404, a
-gated repo), the normal pull runs anyway and surfaces the real error.
+gated repo), the normal pull runs anyway and surfaces the real error. The pull
+reuses the preflight's file listing and modality instead of fetching them a
+second time, so plain `pull` and `pull --check` give the same reason and
+guidance. If the preflight's listing failed, the pull lists the repo itself
+before downloading.
+
+The daemon applies the same listing rule on its pull surfaces, before any
+download and without writing a store entry. `POST /api/models/pull` ends its
+SSE stream with an `error` frame (the HTTP status stays 200, since the stream
+has started) carrying `type` `invalid_request_error` and `code`
+`no_loadable_weights`; the WebUI's `/ui/api/model_pull` answers HTTP 400 with
+the same `{"error":{"message","type","code"}}` envelope.
 
 ## What it does and does **not** prove
 
@@ -104,5 +124,5 @@ Two different questions — they don't overlap:
 
 | | Question | When |
 |---|---|---|
-| `athena verify [NAME]` | Is an **already-stored** model **intact**? (config + safetensors headers + tokenizer) | after a pull, against local files |
-| `athena pull --check ID` | Will **this id** load at all? (modality + packaging) | before a pull, against config metadata |
+| `athena verify [NAME]` | Is an **already-stored** model **intact**? (config + safetensors headers + tokenizer + the packaging verdict, including the Whisper rule that the weights are `weights.safetensors` or `model.safetensors`) | after a pull, against local files |
+| `athena pull --check ID` | Will **this id** load at all? (modality + packaging) | before a pull, against config metadata and the repo file listing |

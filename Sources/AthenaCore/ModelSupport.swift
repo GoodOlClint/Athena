@@ -20,7 +20,8 @@ import Foundation
 /// reality (ADR 021 decision 3): the module loaders refuse `.unsupported`
 /// packaging with a cause-naming 4xx (not an opaque 500), `convert` redirects
 /// the non-convertible audio modalities to `pull`, and the `pull` preflight
-/// classifies from a config-only pre-fetch before any multi-GB download.
+/// classifies from a metadata-only pre-fetch (config files + the repo file
+/// listing) before any multi-GB download.
 ///
 /// **Honesty boundary (ADR 021 decision 4):** a config-only verdict proves
 /// routing + packaging — that Athena will route the checkpoint and the loader's
@@ -145,6 +146,9 @@ extension ModelSupport {
         /// Whether an embedding checkpoint's weights sit at the top level
         /// with no `model.` prefix, which the substrate loader requires (#205).
         public var embedderWeightsUnprefixed: Bool
+        /// Repo-relative file paths of the checkpoint, or nil when only its
+        /// config is known (a metadata-only pre-fetch).
+        public var files: [String]?
 
         public init(
             info: ModelConfigInfo = ModelConfigInfo(),
@@ -152,7 +156,8 @@ extension ModelSupport {
             hasSentenceTransformerMarkers: Bool = false,
             whisperNVocab: Int? = nil,
             hasJointVocabulary: Bool = false,
-            embedderWeightsUnprefixed: Bool = false
+            embedderWeightsUnprefixed: Bool = false,
+            files: [String]? = nil
         ) {
             self.info = info
             self.transcription = transcription
@@ -160,6 +165,7 @@ extension ModelSupport {
             self.whisperNVocab = whisperNVocab
             self.hasJointVocabulary = hasJointVocabulary
             self.embedderWeightsUnprefixed = embedderWeightsUnprefixed
+            self.files = files
         }
     }
 
@@ -178,7 +184,8 @@ extension ModelSupport {
         case .whisper:
             return ModelSupport(
                 modality: .transcription(.whisper),
-                loadability: whisperLoadability(nVocab: probe.whisperNVocab))
+                loadability: whisperLoadability(
+                    nVocab: probe.whisperNVocab, files: probe.files))
         case .parakeet:
             return ModelSupport(
                 modality: .transcription(.parakeet),
@@ -256,9 +263,18 @@ extension ModelSupport {
     /// Whisper loadability: the decoder's special-token ids are pinned to the
     /// large-v3 family (vocab 51866); any other vocab silently mis-decodes, so
     /// it is refused at the packaging layer (ND2 — the loader already enforces
-    /// this; ModelSupport surfaces it pre-load too).
-    static func whisperLoadability(nVocab: Int?) -> Loadability {
-        if nVocab == 51866 { return .loadable }
+    /// this; ModelSupport surfaces it pre-load too). When `files` is known,
+    /// the loader's weight-file rule (`WeightFiles`) applies too.
+    static func whisperLoadability(nVocab: Int?, files: [String]?) -> Loadability {
+        if nVocab == 51866 {
+            guard let files,
+                let problem = WeightFiles.listingProblem(
+                    files: files, modality: .transcription(.whisper))
+            else { return .loadable }
+            return .unsupported(
+                reason: problem,
+                guidance: WeightFiles.guidance(modality: .transcription(.whisper)))
+        }
         let have = nVocab.map(String.init) ?? "an unspecified vocabulary"
         return .unsupported(
             reason:
@@ -306,10 +322,30 @@ extension ModelSupport {
         + "(Sortformer or pyannote), and speaker-embedding models"
 
     /// Read the routing-relevant fields from `<dir>/config.json` (+ ST marker
-    /// files) and classify. Store-entry symlinks are resolved first, like the
-    /// detectors it composes. MLX-free `JSONSerialization`; missing fields ⇒
-    /// the conservative default.
+    /// files) and classify, judging the weight files the directory holds.
+    /// Store-entry symlinks are resolved first, like the detectors it
+    /// composes. MLX-free `JSONSerialization`; missing fields ⇒ the
+    /// conservative default.
     public static func detect(in dir: URL) -> ModelSupport {
+        let resolved = dir.resolvingSymlinksInPath()
+        return detect(in: resolved, files: localFiles(in: resolved))
+    }
+
+    /// The files the loader can open in `dir`: dangling symlinks are dropped,
+    /// and a Whisper weight name is listed whenever the loader's own lookup
+    /// finds it (that lookup is case-insensitive on a default APFS volume).
+    /// nil when the directory cannot be read.
+    static func localFiles(in dir: URL) -> [String]? {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return nil }
+        let exists = { (name: String) in fm.fileExists(atPath: dir.appending(component: name).path)
+        }
+        return names.filter(exists) + WeightFiles.whisperNames.filter(exists)
+    }
+
+    /// `detect(in:)` with the checkpoint's file listing supplied: a Hub
+    /// listing for a metadata-only snapshot, or nil when it is unknown.
+    public static func detect(in dir: URL, files: [String]?) -> ModelSupport {
         let resolved = dir.resolvingSymlinksInPath()
         let cfg = resolved.appendingPathComponent("config.json")
         let dict: [String: Any] =
@@ -340,6 +376,6 @@ extension ModelSupport {
                 info: info, transcription: ta,
                 hasSentenceTransformerMarkers: hasST,
                 whisperNVocab: nVocab, hasJointVocabulary: hasJoint,
-                embedderWeightsUnprefixed: unprefixed))
+                embedderWeightsUnprefixed: unprefixed, files: files))
     }
 }

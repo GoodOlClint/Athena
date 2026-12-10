@@ -726,12 +726,8 @@ extension AthenaServer {
                     nil
                 )
             } catch let e as ModelPull.PullError {
-                return (
-                    nil,
-                    .init(
-                        message: "pull refused: \(ModelPull.friendlyError(e))",
-                        type: "invalid_request_error", code: "no_loadable_weights")
-                )
+                let env = e.envelope
+                return (nil, .init(message: env.message, type: env.type, code: env.code))
             } catch {
                 return (
                     nil,

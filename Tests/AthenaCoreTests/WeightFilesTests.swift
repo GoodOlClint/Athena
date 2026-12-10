@@ -165,7 +165,10 @@ final class WeightFilesTests: XCTestCase {
             .transcription, model: "whisper-large-v3-fp16", reason: "/secret/path",
             cause: "whisper: missing weights.safetensors")
         let m = e.clientMessage
-        XCTAssertTrue(m.contains("missing weights.safetensors"))
+        XCTAssertEqual(
+            m,
+            "Module transcription failed to load model 'whisper-large-v3-fp16': "
+                + "whisper: missing weights.safetensors")
         XCTAssertFalse(m.contains("/secret/path"))
         XCTAssertEqual(
             AthenaError.moduleLoadFailed(.llm, model: "m", reason: "x").clientMessage,
@@ -216,5 +219,252 @@ extension WeightFilesTests {
         XCTAssertTrue(r.victims.isEmpty, "prune must not newly select \(r.victims)")
         XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("foo-only").path))
         XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("sharded").path))
+    }
+}
+
+extension WeightFilesTests {
+    func testDetectRefusesWhisperDirWithoutLoaderWeightFile() throws {
+        let d = try whisperDir(weights: ["foo.safetensors"])
+        defer { try? FileManager.default.removeItem(at: d) }
+        let s = ModelSupport.detect(in: d)
+        XCTAssertEqual(s.modality, .transcription(.whisper))
+        guard case let .unsupported(reason, guidance) = s.loadability else {
+            return XCTFail("expected .unsupported, got \(s.loadability)")
+        }
+        for name in WeightFiles.whisperNames {
+            XCTAssertTrue(reason.contains(name), reason)
+            XCTAssertTrue(guidance.contains(name), guidance)
+        }
+        XCTAssertTrue(reason.contains("foo.safetensors"), reason)
+    }
+
+    func testDetectKeepsWhisperDirWithWeightsSafetensorsLoadable() throws {
+        let d = try whisperDir(weights: ["weights.safetensors"])
+        defer { try? FileManager.default.removeItem(at: d) }
+        XCTAssertEqual(ModelSupport.detect(in: d).loadability, .loadable)
+    }
+
+    func testDetectWithUnknownListingLeavesWhisperVerdictToConfig() throws {
+        let d = try whisperDir(weights: [])
+        defer { try? FileManager.default.removeItem(at: d) }
+        XCTAssertEqual(ModelSupport.detect(in: d, files: nil).loadability, .loadable)
+        if case .loadable = ModelSupport.detect(in: d).loadability {
+            XCTFail("a local dir with no weights must not classify .loadable")
+        }
+    }
+
+    func testTranscriptionLoadOfWhisperWithoutLoaderWeightFileIs400() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfroute-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let d = try whisperDir(weights: ["foo.safetensors"])
+        try Data(
+            #"{"model_type":"whisper","n_mels":128,"n_audio_ctx":1500,"n_audio_state":1280,"n_audio_head":20,"n_audio_layer":32,"n_vocab":51866,"n_text_ctx":448,"n_text_state":1280,"n_text_head":20,"n_text_layer":4}"#
+                .utf8
+        ).write(to: d.appendingPathComponent("config.json"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: d, to: root.appendingPathComponent("whisper-foo"))
+
+        let mod = MLXTranscriptionModule(modelStoreRoot: root)
+        var thrown: (any Error)?
+        do { try await mod.rebind(to: "whisper-foo") } catch { thrown = error }
+        guard let thrown else { return XCTFail("load must refuse") }
+        let e = AthenaError.classify(thrown, module: .transcription)
+        XCTAssertEqual(e.httpStatus, 400, "\(e)")
+        XCTAssertEqual(e.type, "invalid_request_error")
+        XCTAssertEqual(e.code, "unsupported_transcription_arch")
+        let msg = e.clientMessage
+        XCTAssertTrue(msg.contains("whisper-foo"), msg)
+        for name in WeightFiles.whisperNames { XCTAssertTrue(msg.contains(name), msg) }
+        XCTAssertFalse(msg.contains("/"), "no paths or repo ids in a client body: \(msg)")
+    }
+}
+
+extension WeightFilesTests {
+    private actor Counter {
+        var listings = 0
+        var configs = 0
+        func listed() { listings += 1 }
+        func fetchedConfig() { configs += 1 }
+    }
+
+    private static let whisperSupport = ModelSupport(
+        modality: .transcription(.whisper), loadability: .loadable)
+
+    func testLocalPullFetchesListingAndConfigOnceAndMatchesCheckGuidance() async throws {
+        let counter = Counter()
+        let lister: ModelPull.FileLister = { _, _ in
+            await counter.listed()
+            return ["config.json", "weights.npz"]
+        }
+        let classify: ModelPreflight.Classifier = { _, _ in
+            await counter.fetchedConfig()
+            return Self.whisperSupport
+        }
+        let probe: ModelPull.ModalityProbe = { _, _ in
+            await counter.fetchedConfig()
+            return .transcription(.whisper)
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfcount-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let verdict = try await ModelPreflight.inspect(
+            id: "org/whisper-npz", listFiles: lister, classify: classify)
+        guard case let .unsupported(reason, guidance) = verdict.support.loadability else {
+            return XCTFail("check must refuse, got \(verdict.support.loadability)")
+        }
+        do {
+            _ = try await ModelPull.pull(
+                id: "org/whisper-npz", into: root, preflight: verdict,
+                listFiles: lister, modality: probe)
+            XCTFail("pull must refuse")
+        } catch let ModelPull.PullError.noLoadableWeights(_, problem, pullGuidance) {
+            XCTAssertEqual(problem, reason)
+            XCTAssertEqual(pullGuidance, guidance)
+        }
+        let listings = await counter.listings
+        let configs = await counter.configs
+        XCTAssertEqual(listings, 1)
+        XCTAssertEqual(configs, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    func testPullWithoutPreflightGivesCheckGuidanceForNpzOnlyWhisper() async throws {
+        let files = ["config.json", "weights.npz"]
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfnpz-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let check = try await ModelPreflight.check(
+            id: "org/whisper-npz", listFiles: { _, _ in files },
+            classify: { _, _ in Self.whisperSupport })
+        guard case let .unsupported(_, guidance) = check.loadability else {
+            return XCTFail("check must refuse")
+        }
+        do {
+            _ = try await ModelPull.pull(
+                id: "org/whisper-npz", into: root, listFiles: { _, _ in files },
+                modality: { _, _ in .transcription(.whisper) })
+            XCTFail("pull must refuse")
+        } catch let ModelPull.PullError.noLoadableWeights(_, _, pullGuidance) {
+            XCTAssertEqual(pullGuidance, guidance)
+            XCTAssertTrue(pullGuidance.contains("weights.safetensors"), pullGuidance)
+        }
+    }
+
+    func testPullGivesGenericGuidanceForNpzOnlyNonWhisperRepo() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfgen-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await ModelPull.pull(
+                id: "org/llm-npz", into: root,
+                listFiles: { _, _ in ["config.json", "weights.npz"] },
+                modality: { _, _ in .llm })
+            XCTFail("pull must refuse")
+        } catch let ModelPull.PullError.noLoadableWeights(_, problem, guidance) {
+            XCTAssertEqual(problem, "no *.safetensors weights; found weights.npz")
+            XCTAssertEqual(guidance, WeightFiles.guidance(modality: .llm))
+            XCTAssertTrue(guidance.contains("*.safetensors weights only"), guidance)
+        }
+    }
+
+    func testWeightGateSkipsModalityProbeWhenAWhisperWeightFileIsListed() async {
+        for files in [["config.json", "model.safetensors"], ["weights.safetensors"]] {
+            let refusal = await ModelPull.weightRefusal(
+                id: "x", files: files,
+                modality: {
+                    XCTFail("modality probe must not run for \(files)")
+                    return nil
+                })
+            XCTAssertNil(refusal)
+        }
+    }
+
+    func testCheckFallsBackToConfigVerdictWhenListingFails() async throws {
+        struct Offline: Error {}
+        let s = try await ModelPreflight.check(
+            id: "org/whisper", listFiles: { _, _ in throw Offline() },
+            classify: { _, _ in Self.whisperSupport })
+        XCTAssertEqual(s, Self.whisperSupport)
+        let v = try await ModelPreflight.inspect(
+            id: "org/whisper", listFiles: { _, _ in throw Offline() },
+            classify: { _, _ in Self.whisperSupport })
+        XCTAssertNil(v.files)
+    }
+
+    func testCheckAppliesListingToClassifierVerdict() async throws {
+        let s = try await ModelPreflight.check(
+            id: "org/whisper", listFiles: { _, _ in ["config.json", "foo.safetensors"] },
+            classify: { _, _ in Self.whisperSupport })
+        guard case let .unsupported(reason, _) = s.loadability else {
+            return XCTFail("expected .unsupported, got \(s.loadability)")
+        }
+        XCTAssertTrue(reason.contains("foo.safetensors"), reason)
+    }
+}
+
+extension WeightFilesTests {
+    func testNoLoadableWeightsEnvelope() {
+        let e = ModelPull.PullError.noLoadableWeights(
+            id: "org/m", problem: "no *.safetensors weights; found weights.npz",
+            guidance: WeightFiles.guidance(modality: nil))
+        let env = e.envelope
+        XCTAssertEqual(env.type, "invalid_request_error")
+        XCTAssertEqual(env.code, "no_loadable_weights")
+        XCTAssertEqual(
+            env.message,
+            "pull refused: 'org/m' has no *.safetensors weights; found weights.npz; "
+                + WeightFiles.guidance(modality: nil))
+    }
+}
+
+extension WeightFilesTests {
+    func testDetectRefusesWhisperDirWhoseWeightSymlinkDangles() throws {
+        let d = try whisperDir(weights: [])
+        defer { try? FileManager.default.removeItem(at: d) }
+        try FileManager.default.createSymbolicLink(
+            at: d.appendingPathComponent("weights.safetensors"),
+            withDestinationURL: d.appendingPathComponent("gone/blob"))
+        if case .loadable = ModelSupport.detect(in: d).loadability {
+            XCTFail("a dangling weight symlink must not classify .loadable")
+        }
+    }
+
+    func testPullListsItselfWhenPreflightListingFailed() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfnolist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let verdict = ModelPreflight.Verdict(support: Self.whisperSupport, files: nil)
+        do {
+            _ = try await ModelPull.pull(
+                id: "org/whisper-npz", into: root, preflight: verdict,
+                listFiles: { _, _ in ["config.json", "weights.npz"] },
+                modality: { _, _ in
+                    XCTFail("the preflight modality must be reused")
+                    return nil
+                })
+            XCTFail("pull must refuse")
+        } catch let ModelPull.PullError.noLoadableWeights(_, _, guidance) {
+            XCTAssertEqual(guidance, WeightFiles.guidance(modality: .transcription(.whisper)))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    func testParakeetLoadFailureNamesTheModel() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfpk-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let d = root.appendingPathComponent("parakeet-broken", isDirectory: true)
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"parakeet_tdt","joint":{"vocabulary":["a"]}}"#.utf8)
+            .write(to: d.appendingPathComponent("config.json"))
+        let mod = MLXTranscriptionModule(modelStoreRoot: root)
+        var thrown: (any Error)?
+        do { try await mod.rebind(to: "parakeet-broken") } catch { thrown = error }
+        let e = AthenaError.classify(try XCTUnwrap(thrown), module: .transcription)
+        XCTAssertEqual(e.code, "module_load_failed", "\(e)")
+        XCTAssertEqual(
+            e.clientMessage, "Module transcription failed to load model 'parakeet-broken'.")
     }
 }
