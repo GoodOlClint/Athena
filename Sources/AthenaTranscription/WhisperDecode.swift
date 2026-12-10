@@ -217,30 +217,41 @@ public enum WhisperDecode {
             if generated.count % 256 == 0 { MLX.Memory.clearCache() }
         }
 
-        let parsed = parseSegments(
-            generated: generated, logprobs: genLogprobs)
-        var segments: [TranscriptionSegment] = []
-        var segmentRanges: [Range<Int>] = []
-        var cursor = 0  // running index into the content-token stream
-        for p in parsed {
-            let range = cursor ..< (cursor + p.tokens.count)
-            cursor += p.tokens.count
-            let t = tokenizer.decode(
-                tokenIds: p.tokens, skipSpecialTokens: true
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty else { continue }
-            segments.append(
-                TranscriptionSegment(
-                    start: p.start, end: p.end, text: t,
-                    avgLogprob: p.avgLogprob, noSpeechProb: windowNoSpeech,
-                    compressionRatio: compressionRatio(t)))
-            segmentRanges.append(range)
-        }
+        let (segments, segmentRanges) = makeSegments(
+            parseSegments(generated: generated, logprobs: genLogprobs),
+            noSpeechProb: windowNoSpeech
+        ) { tokenizer.decode(tokenIds: $0, skipSpecialTokens: true) }
 
         let text = segments.map(\.text).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let contentTokens = generated.filter { $0 < eot }
         return (text, segments, contentTokens, segmentRanges)
+    }
+
+    /// Turn parsed spans into segments plus each kept segment's range in
+    /// the content-token stream. Spans whose decoded text is blank are
+    /// dropped but still advance the range cursor. Model-free.
+    static func makeSegments(
+        _ parsed: [ParsedSegment], noSpeechProb: Double?,
+        decode: ([Int]) -> String
+    ) -> (segments: [TranscriptionSegment], ranges: [Range<Int>]) {
+        var segments: [TranscriptionSegment] = []
+        var ranges: [Range<Int>] = []
+        var cursor = 0
+        for p in parsed {
+            let range = cursor ..< (cursor + p.tokens.count)
+            cursor += p.tokens.count
+            let t = decode(p.tokens)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { continue }
+            segments.append(
+                TranscriptionSegment(
+                    start: p.start, end: p.end, text: t,
+                    avgLogprob: p.avgLogprob, noSpeechProb: noSpeechProb,
+                    compressionRatio: compressionRatio(t)))
+            ranges.append(range)
+        }
+        return (segments, ranges)
     }
 
     /// Transcribe full-length PCM (mono 16 kHz) → text + globally-timed
