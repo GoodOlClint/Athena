@@ -52,9 +52,10 @@ public struct MemoryReservation: Sendable, Equatable {
     public let id: UUID
     public let module: ModuleID
     public let bytes: Int
-    /// The model admission sized this reservation for; a model-selectable
-    /// module's `load` binds this id, never a target staged after admission.
-    /// nil when no model was resolved.
+    /// The model admission sized this reservation for. The LLM and
+    /// text-embedding modules' `load` binds this id, never a target staged
+    /// after admission; other modules ignore it. nil when no model was
+    /// resolved.
     public let model: String?
 
     public init(

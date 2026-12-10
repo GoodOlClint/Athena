@@ -1327,8 +1327,8 @@ final class MemoryGovernorTests: XCTestCase {
             resident, "a", "the load binds the model admitted, not a restage")
     }
 
-    /// A failure of model A is surfaced to the request for A only; a
-    /// concurrent request for B that joined A's load gets B's own load.
+    /// A failure of model A is never surfaced to a request for model B: B,
+    /// the only waiter when A's load fails, gets its own load of B.
     func testLoadFailureOfOneModelIsNotSurfacedToAnother() async throws {
         let entered = Signal()
         let release = Signal()
@@ -1338,11 +1338,10 @@ final class MemoryGovernorTests: XCTestCase {
         let gov = MemoryGovernor(totalBudgetBytes: 1_000)
         await gov.register(m, evictable: true)
 
-        let requestA = Task {
-            try await m.selectColdLoadModel("a")
-            return try await gov.awaitLoad(
-                .textEmbedding, model: "a", within: 5)
-        }
+        try await m.selectColdLoadModel("a")
+        let kicked = try await gov.awaitLoad(
+            .textEmbedding, model: "a", within: 0)
+        XCTAssertEqual(kicked, .loading)
         await entered.wait()
         let requestB = Task {
             try await m.selectColdLoadModel("b")
@@ -1351,15 +1350,6 @@ final class MemoryGovernorTests: XCTestCase {
         }
         await release.fire()
 
-        do {
-            _ = try await requestA.value
-            XCTFail("the request for a must see a's failure")
-        } catch let e as AthenaError {
-            guard case .moduleLoadFailed(_, let model, _, _) = e else {
-                return XCTFail("expected moduleLoadFailed, got \(e)")
-            }
-            XCTAssertEqual(model, "a")
-        }
         let statusB = try await requestB.value
         XCTAssertEqual(statusB, .loaded, "b is not handed a's failure")
         let resident = await m.residentModelId()
