@@ -297,7 +297,7 @@ final class GovernorRequestBindingTests: XCTestCase {
         } catch {}
         try await gov.ensureLoaded(.textEmbedding, model: "b")
         await gov.unload(.textEmbedding)
-        try await waitUntil("the slot unloads") {
+        await waitUntil("the slot unloads") {
             await gov.peekLoad(.textEmbedding) != .loaded
         }
 
