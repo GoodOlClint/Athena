@@ -1,3 +1,4 @@
+import AthenaLLM
 import Foundation
 import MLX
 import XCTest
@@ -88,6 +89,34 @@ final class VerboseTranscriptionTests: XCTestCase {
             try XCTUnwrap(WhisperDecode.compressionRatio(wide)), 30)
     }
 
+    func testMakeSegmentsWiresPerSegmentFields() throws {
+        let rep = String(repeating: "la ", count: 50)
+        let text: [Int: String] = [1: "  hello there ", 2: " ", 3: rep]
+        let parsed = [
+            WhisperDecode.ParsedSegment(
+                start: 0, end: 1, tokens: [1, 1], avgLogprob: -0.2),
+            WhisperDecode.ParsedSegment(
+                start: 1, end: 2, tokens: [2], avgLogprob: -0.3),
+            WhisperDecode.ParsedSegment(
+                start: 2, end: 3, tokens: [3, 3, 3], avgLogprob: nil),
+        ]
+        let (segs, ranges) = WhisperDecode.makeSegments(
+            parsed, noSpeechProb: 0.125
+        ) { text[$0[0]]! }
+        XCTAssertEqual(
+            segs.map(\.text),
+            ["hello there", rep.trimmingCharacters(in: .whitespaces)])
+        XCTAssertEqual(ranges, [0 ..< 2, 3 ..< 6])
+        XCTAssertEqual(segs.map(\.avgLogprob), [-0.2, nil])
+        XCTAssertEqual(segs.map(\.noSpeechProb), [0.125, 0.125])
+        for s in segs {
+            XCTAssertEqual(
+                try XCTUnwrap(s.compressionRatio),
+                try XCTUnwrap(WhisperDecode.compressionRatio(s.text)))
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(segs[1].compressionRatio), 2.4)
+    }
+
     func testNoSpeechProb() throws {
         let n = 51_866
         let uniform = [Float](repeating: 0, count: n)
@@ -111,14 +140,19 @@ final class WhisperNoSpeechIntegrationTests: XCTestCase {
     /// threshold on silence cannot pin the read; position parity can: the
     /// last-position value differs by ~50x.)
     func testSegmentNoSpeechProbMatchesSotPositionLogits() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ATHENA_RUN_MODEL_TESTS"] == "1" else {
+            throw XCTSkip("set ATHENA_RUN_MODEL_TESTS=1 (heavy)")
+        }
+        let dir = try XCTUnwrap(
+            ModelStore().resolve(
+                env["ATHENA_TEST_WHISPER_MODEL"].flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "whisper-large-v3-turbo"))
         guard
-            ProcessInfo.processInfo.environment["ATHENA_RUN_MODEL_TESTS"]
-                == "1"
-        else { throw XCTSkip("set ATHENA_RUN_MODEL_TESTS=1 (heavy)") }
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".athena/models/whisper-large-v3-turbo")
-        guard FileManager.default.fileExists(atPath: dir.path) else {
-            throw XCTSkip("whisper-large-v3-turbo not in the model store")
+            FileManager.default.fileExists(
+                atPath: dir.appendingPathComponent("config.json").path)
+        else {
+            throw XCTSkip("model not present at \(dir.path)")
         }
         let model = try WhisperLoader.load(directory: dir)
         let tokenizer = try await WhisperLoader.loadTokenizer()
@@ -136,7 +170,14 @@ final class WhisperNoSpeechIntegrationTests: XCTestCase {
         let pcm = try AudioDecode.pcm16kMono(from: url)
 
         let result = WhisperDecode.transcribeResult(
-            model: model, pcm: pcm, tokenizer: tokenizer, language: "en")
+            model: model, pcm: pcm, tokenizer: tokenizer, language: "en",
+            wordTimestamps: true)
+        XCTAssertFalse(result.segments.isEmpty)
+        for seg in result.segments {
+            XCTAssertEqual(
+                try XCTUnwrap(seg.compressionRatio),
+                try XCTUnwrap(WhisperDecode.compressionRatio(seg.text)))
+        }
         let got = try XCTUnwrap(result.segments.first?.noSpeechProb)
         XCTAssertLessThan(got, 0.5)
 
