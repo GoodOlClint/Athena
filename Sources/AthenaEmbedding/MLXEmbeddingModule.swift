@@ -144,12 +144,17 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
 
     public func load(reservation: MemoryReservation) async throws {
         if container != nil { return }
-        let name = try plan.loadTarget(defaultModel: { try resolve(nil) })
+        let name =
+            try reservation.model
+            ?? plan.loadTarget(defaultModel: { try resolve(nil) })
         try await loadContainer(name)
     }
 
-    public func selectColdLoadModel(_ id: String?) async throws {
-        plan.stageColdTarget(try resolve(id))
+    @discardableResult
+    public func selectColdLoadModel(_ id: String?) async throws -> String? {
+        let name = try resolve(id)
+        plan.stageColdTarget(name)
+        return name
     }
 
     public func unload() async {

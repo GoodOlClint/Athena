@@ -196,8 +196,12 @@ public actor MemoryGovernor {
     /// returning a perpetual `module_loading` 503. Set in `performLoad`'s
     /// failure path, cleared on a successful load or once surfaced (so a
     /// retry can still happen). `ensureLoaded` already throws directly, so it
-    /// doesn't consume this.
-    private var lastLoadError: [ModuleID: Error] = [:]
+    /// doesn't consume this. Keyed by the model the failed load was bound to,
+    /// so `awaitLoad`/`beginLoadIfNeeded` never surface a failure of one model
+    /// to a request for another.
+    private var lastLoadError: [FootprintKey: Error] = [:]
+    /// The model the most recent load of each slot was bound to.
+    private var lastAttempt: [ModuleID: FootprintKey] = [:]
     /// M54.3 — modules with an operator-action model pull in flight
     /// (startup / allowlist-add). While set, `beginLoadIfNeeded` returns
     /// `.loading` (→ 503) WITHOUT attempting a load, so an inference
@@ -323,7 +327,9 @@ public actor MemoryGovernor {
     /// joinable by any concurrent `ensureLoaded` (which keeps blocking
     /// semantics — used by the queue worker and the preload-on-start
     /// path, both legitimately off the request thread).
-    public func beginLoadIfNeeded(_ id: ModuleID) async throws -> LoadStatus {
+    public func beginLoadIfNeeded(_ id: ModuleID, model: String? = nil)
+        async throws -> LoadStatus
+    {
         guard entries[id] != nil else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -338,6 +344,9 @@ public actor MemoryGovernor {
         // 503 until it lands rather than attempt a (doomed, churning) load.
         if pulling.contains(id) { return .loading }
         if inFlight[id] != nil { return .loading }
+        let bound = await boundModel(id, model)
+        if entries[id]?.state == .loaded { return .loaded }
+        if pulling.contains(id) || inFlight[id] != nil { return .loading }
         // M62 — a prior load FAILED and nothing is in flight: surface the
         // real error to THIS caller instead of silently launching another
         // doomed load (which would just 503 `module_loading` forever — e.g. a
@@ -346,20 +355,44 @@ public actor MemoryGovernor {
         // with the real `memory_budget_exceeded` instead of perpetual
         // `module_loading`. Cleared as we surface it so the next request
         // retries fresh rather than wedging on a transient.
-        if let err = lastLoadError[id] {
-            lastLoadError[id] = nil
+        if let err = lastLoadError.removeValue(
+            forKey: FootprintKey(module: id, model: bound))
+        {
             throw err
         }
+        startLoad(id, model: bound)
+        return .loading
+    }
+
+    /// The model a load started for a request naming `model` binds, resolved
+    /// once so the failure key and the load agree. An unresolvable request
+    /// keeps its raw id; `performLoad` records that failure under the same key.
+    private func boundModel(_ id: ModuleID, _ model: String?) async -> String? {
+        let model = Self.nonEmpty(model)
+        guard let module = entries[id]?.module else { return model }
+        return Self.nonEmpty(
+            (try? await admissionEstimate(id, module, model: model))?.model)
+            ?? model
+    }
+
+    /// An empty model id is the display form of "no model chosen".
+    private static func nonEmpty(_ model: String?) -> String? {
+        model?.isEmpty == true ? nil : model
+    }
+
+    /// Start a detached load of `id` bound to `model` and track it in flight.
+    private func startLoad(_ id: ModuleID, model: String?) {
         loadSeq &+= 1
         let token = loadSeq
-        let task = Task<Void, Error> { try await self.performLoad(id) }
+        let task = Task<Void, Error> {
+            try await self.performLoad(id, model: model)
+        }
         inFlight[id] = task
         inFlightToken[id] = token
         Task { [weak self] in
             _ = try? await task.value
             await self?.clearInFlight(id, token: token)
         }
-        return .loading
     }
 
     /// E2 — clear the in-flight slot ONLY if it still holds the generation
@@ -429,9 +462,9 @@ public actor MemoryGovernor {
     /// (returns `.loading`) and likewise leaves the load running. Downloads are
     /// minutes/GB and operator-initiated, so they are never waited on (the same
     /// boundary M43.2 drew — see ADR 015).
-    public func awaitLoad(_ id: ModuleID, within seconds: Double) async throws
-        -> LoadStatus
-    {
+    public func awaitLoad(
+        _ id: ModuleID, model: String? = nil, within seconds: Double
+    ) async throws -> LoadStatus {
         guard entries[id] != nil else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -443,31 +476,45 @@ public actor MemoryGovernor {
         }
         // A download is materializing the weights: 503 now, do not wait.
         if pulling.contains(id) { return .loading }
-        // Surface a real prior failure at once (same as `beginLoadIfNeeded`).
-        if let err = lastLoadError[id] {
-            lastLoadError[id] = nil
-            throw err
-        }
-        // Ensure exactly one load is in flight: join an existing one or start it.
-        if inFlight[id] == nil {
-            loadSeq &+= 1
-            let token = loadSeq
-            let started = Task<Void, Error> { try await self.performLoad(id) }
-            inFlight[id] = started
-            inFlightToken[id] = token
-            Task { [weak self] in
-                _ = try? await started.value
-                await self?.clearInFlight(id, token: token)
-            }
-        }
-        // `seconds <= 0` ⇒ don't wait; behave like the legacy non-blocking gate.
-        guard seconds > 0 else { return .loading }
-        // Poll the slot until it goes hot, fails, or the budget elapses. Each
-        // `Task.sleep` suspends THIS actor method so `performLoad` (also an
-        // actor method) can make progress; on resume we re-read live state.
         let deadline = Date().addingTimeInterval(seconds)
         let pollNanos = UInt64(loadPollIntervalMillis) * 1_000_000
-        while Date() < deadline {
+        // Resolving the bound model needs the module actor, which a running
+        // load can hold, so a caller that joins a load resolves after it ends.
+        var mayRepeatAttempt = inFlight[id] == nil
+        var failureKey: FootprintKey?
+        while true {
+            if inFlight[id] == nil {
+                let key: FootprintKey
+                if let failureKey {
+                    key = failureKey
+                } else {
+                    key = FootprintKey(
+                        module: id, model: await boundModel(id, model))
+                    failureKey = key
+                    if entries[id]?.state == .loaded {
+                        entries[id]?.lastUsed = Date()
+                        return .loaded
+                    }
+                }
+                // Surface a real prior failure (same as `beginLoadIfNeeded`).
+                if let err = lastLoadError.removeValue(forKey: key) {
+                    throw err
+                }
+                // Start this caller's load unless the attempt that just ended
+                // was for this same model: its failure went to another waiter,
+                // and repeating it per waiter would turn a burst into a storm.
+                if inFlight[id] == nil, !pulling.contains(id),
+                    mayRepeatAttempt || lastAttempt[id] != key
+                {
+                    startLoad(id, model: key.model)
+                }
+                mayRepeatAttempt = false
+            }
+            // `seconds <= 0` ⇒ don't wait (the legacy non-blocking gate); a
+            // budget that elapsed with the load still running ⇒ 503.
+            guard seconds > 0, Date() < deadline else { return .loading }
+            // Each `Task.sleep` suspends THIS actor method so `performLoad`
+            // (also an actor method) can make progress.
             do {
                 try await Task.sleep(nanoseconds: pollNanos)
             } catch {
@@ -479,13 +526,7 @@ public actor MemoryGovernor {
                 entries[id]?.lastUsed = Date()
                 return .loaded
             }
-            if let err = lastLoadError[id] {
-                lastLoadError[id] = nil
-                throw err
-            }
         }
-        // Budget elapsed with the load still running — 503 + Retry-After.
-        return .loading
     }
 
     /// ADR 015 — a streaming caller's pre-flight read: decide, WITHOUT
@@ -535,7 +576,11 @@ public actor MemoryGovernor {
         if let victim { evictSync(victim) }
     }
 
-    private func performLoad(_ id: ModuleID) async throws {
+    /// `requested` is the model this load binds (nil ⇒ the module's own
+    /// cold-load target), resolved once here and carried on the reservation.
+    private func performLoad(_ id: ModuleID, model requested: String? = nil)
+        async throws
+    {
         guard let module = entries[id]?.module else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -558,24 +603,28 @@ public actor MemoryGovernor {
         // `memory_budget_exceeded` 503 to the next caller instead of kicking
         // another doomed background load and 503-ing `module_loading` forever
         // (the detached cleanup swallows this throw via `try?`).
-        let model: String?
+        var model = requested
+        defer { lastAttempt[id] = FootprintKey(module: id, model: model) }
         let estimate: Int
         let victims: [ModuleID]
         do {
-            (model, estimate) = try await admissionEstimate(
-                id, module, model: nil)
+            let admitted = try await admissionEstimate(
+                id, module, model: requested)
+            model = Self.nonEmpty(admitted.model) ?? requested
+            estimate = admitted.bytes
             // E1 — re-read after the estimate's suspension.
             if entries[id]?.state == .loaded { return }
             victims = try await makeRoom(
                 for: estimate, requestedBy: id, model: model)
         } catch {
             let classified = AthenaError.classify(error, module: id)
-            lastLoadError[id] = classified
+            lastLoadError[FootprintKey(module: id, model: model)] = classified
             entries[id]?.unloadedReason = .loadFailed
             throw classified
         }
 
-        let reservation = MemoryReservation(module: id, bytes: estimate)
+        let reservation = MemoryReservation(
+            module: id, bytes: estimate, model: model)
         residentBytes += estimate
         entries[id]?.state = .loading
         entries[id]?.reservation = reservation
@@ -615,7 +664,7 @@ public actor MemoryGovernor {
             // M62 — remember it so the non-blocking `beginLoadIfNeeded` path
             // surfaces the real reason to the next caller instead of a
             // perpetual `module_loading` 503.
-            lastLoadError[id] = classified
+            lastLoadError[FootprintKey(module: id, model: model)] = classified
             throw classified
         }
         entries[id]?.state = .loaded
@@ -623,7 +672,8 @@ public actor MemoryGovernor {
         // M46.5 — clear the reason once a load succeeds; nil while
         // loaded is the documented "currently resident" signal.
         entries[id]?.unloadedReason = nil
-        lastLoadError[id] = nil  // M62 — a success clears the prior failure
+        // M62 — a success clears the prior failure of this model
+        lastLoadError[FootprintKey(module: id, model: model)] = nil
 
         // M56 — name WHICH model loaded, its real footprint, and how long
         // it took, so a sysadmin sees "loaded <id> (<bytes>) in <ms>"
@@ -726,7 +776,8 @@ public actor MemoryGovernor {
         // Until the swap completes either model may be resident.
         let hold = max(held.bytes, estimate)
         residentBytes += hold - held.bytes
-        entries[id]?.reservation = MemoryReservation(module: id, bytes: hold)
+        entries[id]?.reservation = MemoryReservation(
+            module: id, bytes: hold, model: target)
         for victim in victims { await teardown[victim]?.value }
         let started = Date()
         onEvent?(

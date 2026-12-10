@@ -281,7 +281,8 @@ public actor StubLLMModule: LLMModule, ModelSelectable {
         // selectColdLoadModel), else the resolved default (ADR 026).
         guard !modelIds.isEmpty else { return }
         if residentId == nil {
-            residentId = try desiredId ?? resolvedDefaultId()
+            residentId =
+                try reservation.model ?? desiredId ?? resolvedDefaultId()
         }
     }
 
@@ -299,8 +300,11 @@ public actor StubLLMModule: LLMModule, ModelSelectable {
         residentId = try resolve(id)
     }
 
-    public func selectColdLoadModel(_ id: String?) async throws {
-        desiredId = try resolve(id)
+    @discardableResult
+    public func selectColdLoadModel(_ id: String?) async throws -> String? {
+        let name = try resolve(id)
+        desiredId = name
+        return name
     }
 
     /// ADR 026 resolution against the injected stub model set.

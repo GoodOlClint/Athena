@@ -524,7 +524,9 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
         // not the default. residentName is normally nil here (slot empty);
         // the resolved configured default is the final fallback (ADR 026 —
         // throws if the store is empty/ambiguous with no configured default).
-        let name = try desiredName ?? residentName ?? resolvedDefaultName()
+        let name =
+            try reservation.model ?? desiredName ?? residentName
+            ?? resolvedDefaultName()
         try await loadModel(name: name)
     }
 
@@ -735,8 +737,11 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
         try await loadModel(name: target)
     }
 
-    public func selectColdLoadModel(_ id: String?) async throws {
-        desiredName = try resolve(id)
+    @discardableResult
+    public func selectColdLoadModel(_ id: String?) async throws -> String? {
+        let name = try resolve(id)
+        desiredName = name
+        return name
     }
 
     /// #206 — the target's own on-disk weight bytes, so admission sizes the

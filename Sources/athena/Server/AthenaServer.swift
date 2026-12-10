@@ -462,11 +462,12 @@ struct AthenaServer {
         chatTemplateKwargs: [String: any Sendable]?, wantStream: Bool
     ) async -> ChatPrep {
         var deferLoadIntoStream = false
+        var coldTarget = requestedModel
         if wantStream {
             // Validate the requested id up front, then decide: wait inline
             // (warm) vs stream the wait (cold).
             do {
-                try await llm.selectColdLoadModel(requestedModel)
+                coldTarget = try await llm.selectColdLoadModel(requestedModel)
             } catch let e as AthenaError {
                 return .failed(
                     Self.error(
@@ -492,10 +493,11 @@ struct AthenaServer {
         if deferLoadIntoStream {
             // ADR 015 — the model-dependent checks move into the SSE producer.
             return .deferToStream(
-                load: { [governor, coldLoadWaitSecs] in
+                load: { [governor, coldLoadWaitSecs, coldTarget] in
                     do {
                         switch try await governor.awaitLoad(
-                            .llm, within: coldLoadWaitSecs)
+                            .llm, model: coldTarget,
+                            within: coldLoadWaitSecs)
                         {
                         case .loaded: return .ready
                         case .loading: return .timedOut
@@ -739,10 +741,12 @@ struct AthenaServer {
         do {
             // #236 — a cold load binds the model this request names, not the
             // default or a previously failed choice.
-            try await embedding.selectColdLoadModel(model)
+            let coldTarget = try await embedding.selectColdLoadModel(model)
             // M43.2: never block the request thread on a multi-GB cold-load.
             // `.loading` ⇒ 503+Retry-After so the client paces its retries.
-            switch try await governor.awaitLoad(.textEmbedding, within: coldLoadWaitSecs) {
+            switch try await governor.awaitLoad(
+                .textEmbedding, model: coldTarget, within: coldLoadWaitSecs)
+            {
             case .loaded: break
             case .loading:
                 return .fail(Self.coldLoadResponse(.textEmbedding))
@@ -797,13 +801,15 @@ struct AthenaServer {
             // non-default model silently got the default (a downstream client's
             // 4bit→8bit). Validated here so an unknown id is a 400 before a
             // doomed multi-GB load starts; nil/empty ⇒ the default.
-            try await llm.selectColdLoadModel(requestedModel)
+            let coldTarget = try await llm.selectColdLoadModel(requestedModel)
             // ADR 015: block-until-ready — wait up to `coldLoadWaitSecs` for an
             // on-disk cold-load, then serve (peer-runner behavior); only a
             // timeout or an in-flight download (pull) still 503s. Covers
             // /v1/chat/completions and /v1/messages. (The streaming path layers
             // SSE keep-alives over this wait — see handleChatCompletions.)
-            switch try await governor.awaitLoad(.llm, within: coldLoadWaitSecs) {
+            switch try await governor.awaitLoad(
+                .llm, model: coldTarget, within: coldLoadWaitSecs)
+            {
             case .loaded: break
             case .loading: return Self.coldLoadResponse(.llm)
             }
