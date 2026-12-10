@@ -11,10 +11,9 @@ import Tokenizers
 /// sentence-embedding model through the substrate's `MLXEmbedders`
 /// (`EmbedderModelContainer`) and produces L2-normalized vectors.
 ///
-/// Sourcing mirrors the LLM module: a Hugging Face id resolved through
-/// the Hub downloader into the HF cache (the cache root — SSD when
-/// mounted, else the local drive — is selected by the serve entrypoint
-/// via `HF_HOME`, so this module stays location-agnostic).
+/// Sourcing mirrors the LLM module: a model loads only from its local
+/// model-store directory (a bare store name or a full HF id resolving to the
+/// `pull`-created symlink into the HF cache); inference never downloads.
 ///
 /// Memory accounting is a fixed pre-load estimate (the weights aren't on
 /// disk until the first download, so there is nothing to size); live
@@ -34,9 +33,14 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
     /// Model-store root, so a configured id resolves to its local store
     /// directory and loads from there (like the LLM loader) — which lets
     /// a request name the model by either its full HF id or its bare
-    /// store-dir name. nil ⇒ pre-store-root callers; falls back to
-    /// loading by HF id via the Hub.
+    /// store-dir name. nil ⇒ only an absolute model-directory path loads;
+    /// any other id is refused (M54.3: inference never downloads).
     private let modelStoreRoot: URL?
+    /// Reads a model directory's `config.json`.
+    private let readConfig: @Sendable (URL) -> Data?
+    /// Position-table offset of the resident model, read once per load from
+    /// the directory it loaded (#253).
+    private var residentReservedPositions = 0
     private var container: EmbedderModelContainer?
     /// The id currently resident in `container` (nil ⇒ nothing loaded).
     private var residentId: String?
@@ -84,12 +88,16 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
     public init(
         configuredDefault: String? = nil,
         modelStoreRoot: URL? = nil,
-        estimatedBytes: Int = 512 * 1024 * 1024
+        estimatedBytes: Int = 512 * 1024 * 1024,
+        readConfig: @escaping @Sendable (URL) -> Data? = {
+            try? Data(contentsOf: $0)
+        }
     ) {
         self.configuredDefault =
             (configuredDefault?.isEmpty == true) ? nil : configuredDefault
         self.modelStoreRoot = modelStoreRoot
         self.estimatedBytes = estimatedBytes
+        self.readConfig = readConfig
     }
 
     /// Local store directory for `id` (bare name or full HF id) when
@@ -208,6 +216,9 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
             throw AthenaError.unsupportedEmbeddingModel(
                 model: id, detail: "\(reason); \(guidance)")
         }
+        // One resolved snapshot for both the weights and the position offset,
+        // so an alias retargeted during the load cannot pair them across models.
+        let snapshot = dir.resolvingSymlinksInPath()
         do {
             let loaded =
                 try await EmbedderModelFactory.shared.loadContainer(
@@ -215,11 +226,9 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
                         HuggingFace.HubClient(
                             session: AthenaProxy.proxiedURLSession())),
                     using: #huggingFaceTokenizerLoader(),
-                    configuration: ModelConfiguration(
-                        directory: dir.resolvingSymlinksInPath()))
+                    configuration: ModelConfiguration(directory: snapshot))
             container = loaded
-            residentId = id
-            plan.loadSucceeded(id)
+            bindResident(id, from: snapshot)
             // Sum `nbytes` over every parameter array — the substrate's
             // wired-memory.md calls this "the most accurate approach"
             // and the measurements there put it within ~MB of MLX's own
@@ -274,22 +283,35 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
 
     static func reservedPositions(modelType: String?, padTokenId: Int?) -> Int {
         switch modelType?.lowercased() {
-        case "roberta", "xlm-roberta": return (padTokenId ?? 1) + 1
+        case "roberta", "xlm-roberta", "xlm-roberta-xl", "camembert":
+            return (padTokenId ?? 1) + 1
         default: return 0
         }
     }
 
-    private func reservedPositions(for id: String) -> Int {
-        guard let dir = localDirectory(for: id),
-            let data = try? Data(
-                contentsOf: dir.resolvingSymlinksInPath()
-                    .appendingPathComponent("config.json")),
+    /// The position offset of the model in `dir`, from its `config.json`.
+    func reservedPositions(inModelAt dir: URL) -> Int {
+        guard
+            let data = readConfig(dir.appendingPathComponent("config.json")),
             let obj = try? JSONSerialization.jsonObject(with: data)
                 as? [String: Any]
         else { return 0 }
         return Self.reservedPositions(
             modelType: obj["model_type"] as? String,
             padTokenId: (obj["pad_token_id"] as? NSNumber)?.intValue)
+    }
+
+    /// Record `id`, loaded from the resolved `snapshot`, as the resident
+    /// model, with that snapshot's position offset.
+    func bindResident(_ id: String, from snapshot: URL) {
+        residentId = id
+        residentReservedPositions = reservedPositions(inModelAt: snapshot)
+        plan.loadSucceeded(id)
+    }
+
+    /// The resident model's position offset, as the embed path applies it.
+    func residentPositionOffset() -> Int {
+        residentReservedPositions
     }
 
     static func checkInputLengths(
@@ -394,7 +416,7 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
             return EmbeddingBatch(
                 vectors: [], promptTokens: 0, model: target)
         }
-        let reserved = reservedPositions(for: target)
+        let reserved = residentPositionOffset()
         return try await liveContainer.perform { ctx in
             let tokenizer = ctx.tokenizer
             let encoded = texts.map {

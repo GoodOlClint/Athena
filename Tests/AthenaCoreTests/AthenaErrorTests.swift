@@ -250,6 +250,10 @@ final class PromptCacheCapTests: XCTestCase {
         let s = await gov.snapshot()
         XCTAssertEqual(s.promptCacheCapBytes, 2_500)
     }
+}
+
+/// Model load-failure error cases: which carry a model, and their codes.
+final class ModelLoadErrorTests: XCTestCase {
 
     /// #241 item 3 — only a load failure that names its model carries one.
     func testFailedModelIsOnlyTheNamedLoadFailure() {

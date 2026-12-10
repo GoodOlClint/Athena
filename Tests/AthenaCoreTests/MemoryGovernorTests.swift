@@ -1356,6 +1356,37 @@ final class MemoryGovernorTests: XCTestCase {
         XCTAssertEqual(resident, "b")
     }
 
+    /// A model-keyed load failure reaches a request for that same model,
+    /// naming the model.
+    func testLoadFailureReachesItsOwnRequesterNamingTheModel() async throws {
+        let entered = Signal()
+        let release = Signal()
+        let m = StagedSlotModule(
+            models: ["a", "b"], failing: ["a"], entered: entered,
+            release: release)
+        let gov = MemoryGovernor(totalBudgetBytes: 1_000)
+        await gov.register(m, evictable: true)
+
+        let kicked = try await gov.awaitLoad(
+            .textEmbedding, model: "a", within: 0)
+        XCTAssertEqual(kicked, .loading)
+        await entered.wait()
+        let requestA = Task {
+            try await gov.awaitLoad(.textEmbedding, model: "a", within: 3)
+        }
+        await release.fire()
+
+        do {
+            let status = try await requestA.value
+            XCTFail("expected a's failure, got \(status)")
+        } catch let e as AthenaError {
+            guard case .moduleLoadFailed(_, let model, _, _) = e else {
+                return XCTFail("expected moduleLoadFailed, got \(e)")
+            }
+            XCTAssertEqual(model, "a")
+        }
+    }
+
     /// Two waiters for the same model share one failed attempt: the failure
     /// is not retried once per waiter.
     func testSameModelWaitersShareOneFailedAttempt() async throws {

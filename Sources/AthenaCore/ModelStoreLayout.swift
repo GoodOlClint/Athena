@@ -10,9 +10,9 @@ import Foundation
 public enum ModelStoreLayout {
     /// The local store directory for `id` under `storeRoot`, or for an
     /// absolute-path id the path itself, IF it exists on disk. Returns nil
-    /// when the model is not materialized locally — the caller then falls
-    /// back to loading by HF id via the Hub. Inference never auto-pulls;
-    /// pulling a configured-but-missing model is an operator action.
+    /// when the model is not materialized locally, and the load is refused:
+    /// inference never auto-pulls; pulling a configured-but-missing model is
+    /// an operator action.
     public static func localDirectory(
         for id: String, storeRoot: URL?
     ) -> URL? {
