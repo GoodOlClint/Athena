@@ -196,8 +196,9 @@ public actor MemoryGovernor {
     /// returning a perpetual `module_loading` 503. Set in `performLoad`'s
     /// failure path, cleared on a successful load or once surfaced (so a
     /// retry can still happen). `ensureLoaded` already throws directly, so it
-    /// doesn't consume this.
-    private var lastLoadError: [ModuleID: Error] = [:]
+    /// doesn't consume this. Keyed by the model the failed load was bound to,
+    /// so a failure of one model is never surfaced to a request for another.
+    private var lastLoadError: [FootprintKey: Error] = [:]
     /// M54.3 — modules with an operator-action model pull in flight
     /// (startup / allowlist-add). While set, `beginLoadIfNeeded` returns
     /// `.loading` (→ 503) WITHOUT attempting a load, so an inference
@@ -323,7 +324,9 @@ public actor MemoryGovernor {
     /// joinable by any concurrent `ensureLoaded` (which keeps blocking
     /// semantics — used by the queue worker and the preload-on-start
     /// path, both legitimately off the request thread).
-    public func beginLoadIfNeeded(_ id: ModuleID) async throws -> LoadStatus {
+    public func beginLoadIfNeeded(_ id: ModuleID, model: String? = nil)
+        async throws -> LoadStatus
+    {
         guard entries[id] != nil else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -338,6 +341,9 @@ public actor MemoryGovernor {
         // 503 until it lands rather than attempt a (doomed, churning) load.
         if pulling.contains(id) { return .loading }
         if inFlight[id] != nil { return .loading }
+        let bound = await boundModel(id, model)
+        if entries[id]?.state == .loaded { return .loaded }
+        if inFlight[id] != nil { return .loading }
         // M62 — a prior load FAILED and nothing is in flight: surface the
         // real error to THIS caller instead of silently launching another
         // doomed load (which would just 503 `module_loading` forever — e.g. a
@@ -346,20 +352,38 @@ public actor MemoryGovernor {
         // with the real `memory_budget_exceeded` instead of perpetual
         // `module_loading`. Cleared as we surface it so the next request
         // retries fresh rather than wedging on a transient.
-        if let err = lastLoadError[id] {
-            lastLoadError[id] = nil
+        if let err = lastLoadError.removeValue(
+            forKey: FootprintKey(module: id, model: bound))
+        {
             throw err
         }
+        startLoad(id, model: bound)
+        return .loading
+    }
+
+    /// The model a load started for a request naming `model` binds, resolved
+    /// once so the failure key and the load agree. An unresolvable request
+    /// keeps its raw id; `performLoad` records that failure under the same key.
+    private func boundModel(_ id: ModuleID, _ model: String?) async -> String? {
+        let model = model?.isEmpty == true ? nil : model
+        guard let module = entries[id]?.module else { return model }
+        return (try? await admissionEstimate(id, module, model: model))?.model
+            ?? model
+    }
+
+    /// Start a detached load of `id` bound to `model` and track it in flight.
+    private func startLoad(_ id: ModuleID, model: String?) {
         loadSeq &+= 1
         let token = loadSeq
-        let task = Task<Void, Error> { try await self.performLoad(id) }
+        let task = Task<Void, Error> {
+            try await self.performLoad(id, model: model)
+        }
         inFlight[id] = task
         inFlightToken[id] = token
         Task { [weak self] in
             _ = try? await task.value
             await self?.clearInFlight(id, token: token)
         }
-        return .loading
     }
 
     /// E2 — clear the in-flight slot ONLY if it still holds the generation
@@ -429,9 +453,9 @@ public actor MemoryGovernor {
     /// (returns `.loading`) and likewise leaves the load running. Downloads are
     /// minutes/GB and operator-initiated, so they are never waited on (the same
     /// boundary M43.2 drew — see ADR 015).
-    public func awaitLoad(_ id: ModuleID, within seconds: Double) async throws
-        -> LoadStatus
-    {
+    public func awaitLoad(
+        _ id: ModuleID, model: String? = nil, within seconds: Double
+    ) async throws -> LoadStatus {
         guard entries[id] != nil else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -443,23 +467,18 @@ public actor MemoryGovernor {
         }
         // A download is materializing the weights: 503 now, do not wait.
         if pulling.contains(id) { return .loading }
+        let bound = await boundModel(id, model)
+        if entries[id]?.state == .loaded {
+            entries[id]?.lastUsed = Date()
+            return .loaded
+        }
+        let failureKey = FootprintKey(module: id, model: bound)
         // Surface a real prior failure at once (same as `beginLoadIfNeeded`).
-        if let err = lastLoadError[id] {
-            lastLoadError[id] = nil
+        if let err = lastLoadError.removeValue(forKey: failureKey) {
             throw err
         }
         // Ensure exactly one load is in flight: join an existing one or start it.
-        if inFlight[id] == nil {
-            loadSeq &+= 1
-            let token = loadSeq
-            let started = Task<Void, Error> { try await self.performLoad(id) }
-            inFlight[id] = started
-            inFlightToken[id] = token
-            Task { [weak self] in
-                _ = try? await started.value
-                await self?.clearInFlight(id, token: token)
-            }
-        }
+        if inFlight[id] == nil { startLoad(id, model: bound) }
         // `seconds <= 0` ⇒ don't wait; behave like the legacy non-blocking gate.
         guard seconds > 0 else { return .loading }
         // Poll the slot until it goes hot, fails, or the budget elapses. Each
@@ -479,9 +498,13 @@ public actor MemoryGovernor {
                 entries[id]?.lastUsed = Date()
                 return .loaded
             }
-            if let err = lastLoadError[id] {
-                lastLoadError[id] = nil
+            if let err = lastLoadError.removeValue(forKey: failureKey) {
                 throw err
+            }
+            // The joined load was for another model and ended without loading
+            // the slot; its failure is not ours, so try our own model.
+            if inFlight[id] == nil, !pulling.contains(id) {
+                startLoad(id, model: bound)
             }
         }
         // Budget elapsed with the load still running — 503 + Retry-After.
@@ -535,7 +558,11 @@ public actor MemoryGovernor {
         if let victim { evictSync(victim) }
     }
 
-    private func performLoad(_ id: ModuleID) async throws {
+    /// `requested` is the model this load binds (nil ⇒ the module's own
+    /// cold-load target), resolved once here and carried on the reservation.
+    private func performLoad(_ id: ModuleID, model requested: String? = nil)
+        async throws
+    {
         guard let module = entries[id]?.module else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -558,24 +585,27 @@ public actor MemoryGovernor {
         // `memory_budget_exceeded` 503 to the next caller instead of kicking
         // another doomed background load and 503-ing `module_loading` forever
         // (the detached cleanup swallows this throw via `try?`).
-        let model: String?
+        var model = requested
         let estimate: Int
         let victims: [ModuleID]
         do {
-            (model, estimate) = try await admissionEstimate(
-                id, module, model: nil)
+            let admitted = try await admissionEstimate(
+                id, module, model: requested)
+            model = admitted.model ?? requested
+            estimate = admitted.bytes
             // E1 — re-read after the estimate's suspension.
             if entries[id]?.state == .loaded { return }
             victims = try await makeRoom(
                 for: estimate, requestedBy: id, model: model)
         } catch {
             let classified = AthenaError.classify(error, module: id)
-            lastLoadError[id] = classified
+            lastLoadError[FootprintKey(module: id, model: model)] = classified
             entries[id]?.unloadedReason = .loadFailed
             throw classified
         }
 
-        let reservation = MemoryReservation(module: id, bytes: estimate)
+        let reservation = MemoryReservation(
+            module: id, bytes: estimate, model: model)
         residentBytes += estimate
         entries[id]?.state = .loading
         entries[id]?.reservation = reservation
@@ -615,7 +645,7 @@ public actor MemoryGovernor {
             // M62 — remember it so the non-blocking `beginLoadIfNeeded` path
             // surfaces the real reason to the next caller instead of a
             // perpetual `module_loading` 503.
-            lastLoadError[id] = classified
+            lastLoadError[FootprintKey(module: id, model: model)] = classified
             throw classified
         }
         entries[id]?.state = .loaded
@@ -623,7 +653,8 @@ public actor MemoryGovernor {
         // M46.5 — clear the reason once a load succeeds; nil while
         // loaded is the documented "currently resident" signal.
         entries[id]?.unloadedReason = nil
-        lastLoadError[id] = nil  // M62 — a success clears the prior failure
+        // M62 — a success clears the prior failure of this model
+        lastLoadError[FootprintKey(module: id, model: model)] = nil
 
         // M56 — name WHICH model loaded, its real footprint, and how long
         // it took, so a sysadmin sees "loaded <id> (<bytes>) in <ms>"

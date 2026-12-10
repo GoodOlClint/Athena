@@ -73,7 +73,9 @@ public actor StubEmbeddingModule: EmbeddingModule, ModelSelectable {
     public func memoryEstimate() -> Int { reserveBytes }
     public func load(reservation: MemoryReservation) async throws {
         if residentId == nil {
-            let name = try plan.loadTarget(defaultModel: { try resolve(nil) })
+            let name =
+                try reservation.model
+                ?? plan.loadTarget(defaultModel: { try resolve(nil) })
             residentId = name
             plan.loadSucceeded(name)
         }

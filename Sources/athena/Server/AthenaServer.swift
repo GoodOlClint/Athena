@@ -495,7 +495,8 @@ struct AthenaServer {
                 load: { [governor, coldLoadWaitSecs] in
                     do {
                         switch try await governor.awaitLoad(
-                            .llm, within: coldLoadWaitSecs)
+                            .llm, model: requestedModel,
+                            within: coldLoadWaitSecs)
                         {
                         case .loaded: return .ready
                         case .loading: return .timedOut
@@ -742,7 +743,9 @@ struct AthenaServer {
             try await embedding.selectColdLoadModel(model)
             // M43.2: never block the request thread on a multi-GB cold-load.
             // `.loading` ⇒ 503+Retry-After so the client paces its retries.
-            switch try await governor.awaitLoad(.textEmbedding, within: coldLoadWaitSecs) {
+            switch try await governor.awaitLoad(
+                .textEmbedding, model: model, within: coldLoadWaitSecs)
+            {
             case .loaded: break
             case .loading:
                 return .fail(Self.coldLoadResponse(.textEmbedding))
@@ -803,7 +806,9 @@ struct AthenaServer {
             // timeout or an in-flight download (pull) still 503s. Covers
             // /v1/chat/completions and /v1/messages. (The streaming path layers
             // SSE keep-alives over this wait — see handleChatCompletions.)
-            switch try await governor.awaitLoad(.llm, within: coldLoadWaitSecs) {
+            switch try await governor.awaitLoad(
+                .llm, model: requestedModel, within: coldLoadWaitSecs)
+            {
             case .loaded: break
             case .loading: return Self.coldLoadResponse(.llm)
             }

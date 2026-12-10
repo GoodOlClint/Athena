@@ -281,7 +281,8 @@ public actor StubLLMModule: LLMModule, ModelSelectable {
         // selectColdLoadModel), else the resolved default (ADR 026).
         guard !modelIds.isEmpty else { return }
         if residentId == nil {
-            residentId = try desiredId ?? resolvedDefaultId()
+            residentId =
+                try reservation.model ?? desiredId ?? resolvedDefaultId()
         }
     }
 

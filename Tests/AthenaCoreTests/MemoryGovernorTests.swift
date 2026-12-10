@@ -1241,4 +1241,124 @@ final class MemoryGovernorTests: XCTestCase {
         let count = await m.count()
         XCTAssertEqual(count, 1, "hot slot triggers no second load")
     }
+
+    // MARK: - #241 item 7 — one model per load op, failures kept per model
+
+    /// One model-selectable slot in the embedding module's shape: a cold load
+    /// binds the reservation's model, else the staged target. The first load
+    /// fires `entered` and parks until `release` before it binds, holding the
+    /// window between admission and bind open; a load of a `failing` model
+    /// throws a load failure naming it.
+    private actor StagedSlotModule: InferenceModule, ModelSelectable {
+        nonisolated let id: ModuleID = .textEmbedding
+        nonisolated var moduleID: ModuleID { .textEmbedding }
+        private let models: [String]
+        private let failing: Set<String>
+        private let entered: Signal
+        private let release: Signal
+        private var staged: String?
+        private var resident: String?
+        private var loads = 0
+        init(
+            models: [String], failing: Set<String> = [], entered: Signal,
+            release: Signal
+        ) {
+            self.models = models
+            self.failing = failing
+            self.entered = entered
+            self.release = release
+        }
+        var residentBytes: Int { resident == nil ? 0 : 100 }
+        func memoryEstimate() -> Int { 100 }
+        func allowedModelIds() -> [String] { models }
+        func defaultModelId() -> String { models[0] }
+        func residentModelId() -> String? { resident }
+        func rebind(to id: String?) async throws { resident = id ?? models[0] }
+        func selectColdLoadModel(_ id: String?) async throws { staged = id }
+        func admissionEstimate(forModel id: String?) throws
+            -> (model: String, bytes: Int)
+        {
+            (id ?? staged ?? resident ?? models[0], 100)
+        }
+        func load(reservation: MemoryReservation) async throws {
+            loads += 1
+            if loads == 1 {
+                await entered.fire()
+                await release.wait()
+            }
+            let name = reservation.model ?? staged ?? models[0]
+            if failing.contains(name) {
+                throw AthenaError.moduleLoadFailed(
+                    .textEmbedding, model: name, reason: "cannot load \(name)")
+            }
+            resident = name
+        }
+        func unload() async { resident = nil }
+    }
+
+    /// A request that restages the slot while an admitted load is parked must
+    /// not change what that load binds: the load serves the model it was
+    /// admitted for.
+    func testAdmittedLoadBindsModelCapturedAtAdmission() async throws {
+        let entered = Signal()
+        let release = Signal()
+        let m = StagedSlotModule(
+            models: ["a", "b"], entered: entered, release: release)
+        let gov = MemoryGovernor(totalBudgetBytes: 1_000)
+        await gov.register(m, evictable: true)
+
+        try await m.selectColdLoadModel("a")
+        let first = try await gov.awaitLoad(
+            .textEmbedding, model: "a", within: 0)
+        XCTAssertEqual(first, .loading)
+        await entered.wait()
+        try await m.selectColdLoadModel("b")
+        await release.fire()
+
+        try await waitUntil("the admitted load lands") {
+            await gov.peekLoad(.textEmbedding) == .loaded
+        }
+        let resident = await m.residentModelId()
+        XCTAssertEqual(
+            resident, "a", "the load binds the model admitted, not a restage")
+    }
+
+    /// A failure of model A is surfaced to the request for A only; a
+    /// concurrent request for B that joined A's load gets B's own load.
+    func testLoadFailureOfOneModelIsNotSurfacedToAnother() async throws {
+        let entered = Signal()
+        let release = Signal()
+        let m = StagedSlotModule(
+            models: ["a", "b"], failing: ["a"], entered: entered,
+            release: release)
+        let gov = MemoryGovernor(totalBudgetBytes: 1_000)
+        await gov.register(m, evictable: true)
+
+        let requestA = Task {
+            try await m.selectColdLoadModel("a")
+            return try await gov.awaitLoad(
+                .textEmbedding, model: "a", within: 5)
+        }
+        await entered.wait()
+        let requestB = Task {
+            try await m.selectColdLoadModel("b")
+            return try await gov.awaitLoad(
+                .textEmbedding, model: "b", within: 3)
+        }
+        await release.fire()
+
+        do {
+            _ = try await requestA.value
+            XCTFail("the request for a must see a's failure")
+        } catch let e as AthenaError {
+            guard case .moduleLoadFailed(_, let model, _, _) = e else {
+                return XCTFail("expected moduleLoadFailed, got \(e)")
+            }
+            XCTAssertEqual(model, "a")
+        }
+        let statusB = try await requestB.value
+        XCTAssertEqual(statusB, .loaded, "b is not handed a's failure")
+        let resident = await m.residentModelId()
+        XCTAssertEqual(resident, "b")
+    }
 }

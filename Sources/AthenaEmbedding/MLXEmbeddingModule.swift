@@ -144,7 +144,9 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
 
     public func load(reservation: MemoryReservation) async throws {
         if container != nil { return }
-        let name = try plan.loadTarget(defaultModel: { try resolve(nil) })
+        let name =
+            try reservation.model
+            ?? plan.loadTarget(defaultModel: { try resolve(nil) })
         try await loadContainer(name)
     }
 

@@ -52,10 +52,17 @@ public struct MemoryReservation: Sendable, Equatable {
     public let id: UUID
     public let module: ModuleID
     public let bytes: Int
+    /// The model admission sized this reservation for; a model-selectable
+    /// module's `load` binds this id, never a target staged after admission.
+    /// nil for modules that do not select a model.
+    public let model: String?
 
-    public init(id: UUID = UUID(), module: ModuleID, bytes: Int) {
+    public init(
+        id: UUID = UUID(), module: ModuleID, bytes: Int, model: String? = nil
+    ) {
         self.id = id
         self.module = module
         self.bytes = bytes
+        self.model = model
     }
 }
