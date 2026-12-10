@@ -146,7 +146,8 @@ final class WhisperNoSpeechIntegrationTests: XCTestCase {
         }
         let dir = try XCTUnwrap(
             ModelStore().resolve(
-                env["ATHENA_TEST_WHISPER_MODEL"] ?? "whisper-large-v3-turbo"))
+                env["ATHENA_TEST_WHISPER_MODEL"].flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "whisper-large-v3-turbo"))
         guard
             FileManager.default.fileExists(
                 atPath: dir.appendingPathComponent("config.json").path)
@@ -169,7 +170,8 @@ final class WhisperNoSpeechIntegrationTests: XCTestCase {
         let pcm = try AudioDecode.pcm16kMono(from: url)
 
         let result = WhisperDecode.transcribeResult(
-            model: model, pcm: pcm, tokenizer: tokenizer, language: "en")
+            model: model, pcm: pcm, tokenizer: tokenizer, language: "en",
+            wordTimestamps: true)
         XCTAssertFalse(result.segments.isEmpty)
         for seg in result.segments {
             XCTAssertEqual(

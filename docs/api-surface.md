@@ -32,16 +32,17 @@ These are Athena extensions accepted *inside* otherwise-compatible requests. Ven
 
 ### Response fields on compatible routes
 
-Fields in the responses of `[oai]` routes, marked **OpenAI-standard** (OpenAI's own response carries the field) or **native** (only Athena sends it). Optional fields are omitted when Athena has no value, never sent as zero or `null`.
+Response fields on the transcription and model-listing routes, marked **OpenAI-standard** (OpenAI's own response carries the field) or **native** (only Athena sends it). Optional fields are omitted when Athena has no value, never sent as zero or `null`.
 
 - `POST /v1/audio/transcriptions`, `verbose_json`:
   - `model` (response level) — the id of the model that ran. **Native** (#246).
-  - `segments[].avg_logprob` — mean token log-probability of the segment. OpenAI-standard. Sent by both Whisper and Parakeet.
+  - `segments[].avg_logprob` — mean token log-probability of the segment. OpenAI-standard. Whisper and Parakeet.
   - `segments[].no_speech_prob` — probability of the `<|nospeech|>` token for the segment's 30 s window. OpenAI-standard. Whisper only.
   - `segments[].compression_ratio` — UTF-8 byte length of the segment text divided by its zlib-compressed length; a high value flags repetitive output. OpenAI-standard. Whisper only.
+  - `segments[].speaker` — speaker id, present with `diarize=true` or `response_format: "diarized_json"`. **Native**: an integer, not OpenAI's string label.
 - `GET /v1/models`, `GET /v1/models/{id}` (each model object), both **native** ([ADR 042](decisions/042-context-window-discovery-and-token-counting.md)):
   - `context_length` — the context window the checkpoint advertises (`max_position_embeddings`). Omitted when the config does not state it.
-  - `max_prompt_tokens` — the prefill ceiling this daemon enforces for the model (ADR 030). Omitted when the operator has turned the ceiling off.
+  - `max_prompt_tokens` — the daemon-wide prefill ceiling (ADR 030); every entry carries the same value. Omitted when the operator has turned the ceiling off.
 
 ## Control plane — `/api/*`
 
