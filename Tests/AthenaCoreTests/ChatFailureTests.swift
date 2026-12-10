@@ -31,6 +31,16 @@ final class ChatFailureTests: XCTestCase {
         XCTAssertNotNil(f.logDetail)
     }
 
+    func testUnclassifiedMetalOOMKeepsItsClassifiedStatus() {
+        struct MetalAlloc: Error, CustomStringConvertible {
+            var description: String { "[metal::malloc] out of memory" }
+        }
+        let f = ChatFailure.envelope(for: MetalAlloc())
+        XCTAssertEqual(f.status, 503)
+        XCTAssertEqual(f.code, "metal_oom")
+        XCTAssertEqual(f.type, "server_error")
+    }
+
     func testClassifiedErrorPassesThroughItsOwnMessage() {
         let e = AthenaError.moduleLoadFailed(
             .llm, model: "m", reason: "r", cause: nil)
