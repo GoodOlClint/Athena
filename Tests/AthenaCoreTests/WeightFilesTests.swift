@@ -418,3 +418,53 @@ extension WeightFilesTests {
                 + WeightFiles.guidance(modality: nil))
     }
 }
+
+extension WeightFilesTests {
+    func testDetectRefusesWhisperDirWhoseWeightSymlinkDangles() throws {
+        let d = try whisperDir(weights: [])
+        defer { try? FileManager.default.removeItem(at: d) }
+        try FileManager.default.createSymbolicLink(
+            at: d.appendingPathComponent("weights.safetensors"),
+            withDestinationURL: d.appendingPathComponent("gone/blob"))
+        if case .loadable = ModelSupport.detect(in: d).loadability {
+            XCTFail("a dangling weight symlink must not classify .loadable")
+        }
+    }
+
+    func testPullListsItselfWhenPreflightListingFailed() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfnolist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let verdict = ModelPreflight.Verdict(support: Self.whisperSupport, files: nil)
+        do {
+            _ = try await ModelPull.pull(
+                id: "org/whisper-npz", into: root, preflight: verdict,
+                listFiles: { _, _ in ["config.json", "weights.npz"] },
+                modality: { _, _ in
+                    XCTFail("the preflight modality must be reused")
+                    return nil
+                })
+            XCTFail("pull must refuse")
+        } catch let ModelPull.PullError.noLoadableWeights(_, _, guidance) {
+            XCTAssertEqual(guidance, WeightFiles.guidance(modality: .transcription(.whisper)))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    func testParakeetLoadFailureNamesTheModel() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfpk-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let d = root.appendingPathComponent("parakeet-broken", isDirectory: true)
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"parakeet_tdt","joint":{"vocabulary":["a"]}}"#.utf8)
+            .write(to: d.appendingPathComponent("config.json"))
+        let mod = MLXTranscriptionModule(modelStoreRoot: root)
+        var thrown: (any Error)?
+        do { try await mod.rebind(to: "parakeet-broken") } catch { thrown = error }
+        let e = AthenaError.classify(try XCTUnwrap(thrown), module: .transcription)
+        XCTAssertEqual(e.code, "module_load_failed", "\(e)")
+        XCTAssertEqual(
+            e.clientMessage, "Module transcription failed to load model 'parakeet-broken'.")
+    }
+}

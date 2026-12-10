@@ -94,9 +94,10 @@ A plain `athena pull` runs the same check first and:
 
 The gate is best-effort: if the preflight fetch itself fails (offline, a 404, a
 gated repo), the normal pull runs anyway and surfaces the real error. The pull
-reuses the preflight's file listing and modality, so a local `athena pull` asks
-Hugging Face for one listing and one config fetch, and plain `pull` and
-`pull --check` give the same reason and guidance.
+reuses the preflight's file listing and modality instead of fetching them a
+second time, so plain `pull` and `pull --check` give the same reason and
+guidance. If the preflight's listing failed, the pull lists the repo itself
+before downloading.
 
 The daemon applies the same listing rule on its pull surfaces, before any
 download and without writing a store entry. `POST /api/models/pull` ends its

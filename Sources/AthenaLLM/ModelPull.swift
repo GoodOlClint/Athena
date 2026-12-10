@@ -120,8 +120,8 @@ public enum ModelPull {
         // Best-effort: a listing failure (offline/gated) is left to the download
         // below, which has its own retry and error reporting.
         let files: [String]?
-        if let preflight {
-            files = preflight.files
+        if let known = preflight?.files {
+            files = known
         } else if let listFiles {
             files = try? await listFiles(id, revision)
         } else {

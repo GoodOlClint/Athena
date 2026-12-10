@@ -328,8 +328,19 @@ extension ModelSupport {
     /// conservative default.
     public static func detect(in dir: URL) -> ModelSupport {
         let resolved = dir.resolvingSymlinksInPath()
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: resolved.path)) ?? []
-        return detect(in: resolved, files: names)
+        return detect(in: resolved, files: localFiles(in: resolved))
+    }
+
+    /// The files the loader can open in `dir`: dangling symlinks are dropped,
+    /// and a Whisper weight name is listed whenever the loader's own lookup
+    /// finds it (that lookup is case-insensitive on a default APFS volume).
+    /// nil when the directory cannot be read.
+    static func localFiles(in dir: URL) -> [String]? {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return nil }
+        let exists = { (name: String) in fm.fileExists(atPath: dir.appending(component: name).path)
+        }
+        return names.filter(exists) + WeightFiles.whisperNames.filter(exists)
     }
 
     /// `detect(in:)` with the checkpoint's file listing supplied: a Hub

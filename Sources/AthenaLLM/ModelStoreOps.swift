@@ -12,8 +12,9 @@ public enum ModelStoreOps {
         public let bytes: Int
         public let modified: Date
         // Typed listing (audit §4) — the ModelSupport verdict projected to the
-        // wire, plus the fused-MTP attribute bit. Classification is config-only
-        // (+ a weight-index peek for fused MTP), so this is strictly cheaper
+        // wire, plus the fused-MTP attribute bit. Classification reads the
+        // config and the entry's file names (+ a weight-index peek for fused
+        // MTP), so this is strictly cheaper
         // than one model resolution (ModelSupport already runs store-wide there).
         public let modality: String
         public let engine: String?

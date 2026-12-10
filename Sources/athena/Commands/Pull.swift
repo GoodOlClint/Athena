@@ -87,7 +87,8 @@ struct Pull: AsyncParsableCommand {
                 throw ExitCode.failure
             }
         }
-        try await pullOne(id: model, into: root, preflight: preflight)
+        try await pullOne(
+            id: model, into: root, preflight: revision == nil ? preflight : nil)
 
         // ADR 032 — `--with-drafter`: also fetch the target's paired MTP
         // speculative drafter if one is mapped. The seed map alone (no data_dir)
