@@ -1,6 +1,6 @@
 # ADR 021 — unified model-support classification + pre-pull preflight
 
-**Status:** **Accepted — shipped M77** (v0.10.176–179). Pairs with `docs/model-support-preflight-plan.md`; usage in `docs/model-support.md`. Motivated by an M76 field incident (a `nvidia/parakeet-tdt-0.6b-v3` checkpoint produced an opaque `module_load_failed` 500, and `athena convert` on the same id failed with a misleading "bump the substrate" message).
+**Status:** **Accepted — shipped M77** (v0.10.176–179); amended 2026-11-07 (#251, #261). Pairs with `docs/model-support-preflight-plan.md`; usage in `docs/model-support.md`. Motivated by an M76 field incident (a `nvidia/parakeet-tdt-0.6b-v3` checkpoint produced an opaque `module_load_failed` 500, and `athena convert` on the same id failed with a misleading "bump the substrate" message).
 
 Shipped as four stacked slices: S1 the MLX-free `ModelSupport` predicate (detectors relocated to `AthenaCore` so one predicate can compose them; v0.10.176), S2 the transcription loader gate (Parakeet 500→400; v0.10.177), S3 the `convert` redirect for the source-precision modalities (v0.10.178), S4 the `pull --check` dry run + in-pull gate (v0.10.179). E2E-validated on the real incident pair (nvidia transformers Parakeet → unsupported/exit 1 naming the missing `joint.vocabulary`; mlx-community NeMo Parakeet + whisper-large-v3-turbo → loadable).
 
@@ -80,6 +80,6 @@ Known gap: only `model.safetensors` and `model.safetensors.index.json` are inspe
 
 Rejected: remapping the keys inside Athena so the un-prefixed export loads. The substrate owns the weight-key mapping for its model classes, and a second mapping in Athena would drift from it and duplicate a substrate responsibility (ADR 016's stance that arch coverage is inherited). Refusing with a clear 400 is the right layer; support for the original export, if wanted, belongs upstream.
 
-Second outbound note (#258, #247, #250): the pull preflight also lists the repo's files on Hugging Face (`HubClient.listFiles`, one tree request) so it can refuse a repo with no loadable weight file before any download. This is still Hugging Face model-weight metadata, inside the passive-oracle carve-out, but it is a request beyond the config-only fetch, so decision 4's "no new outbound surface" sentence no longer holds literally. If the listing fails (offline, gated repo), the preflight falls back to the config-only behaviour.
+Second outbound note (#261, #247, #250): the pull preflight also lists the repo's files on Hugging Face (`HubClient.listFiles`, one tree request) so it can refuse a repo with no loadable weight file before any download. This is still Hugging Face model-weight metadata, inside the passive-oracle carve-out, but it is a request beyond the config-only fetch, so the "no new outbound surface" sentence in Consequences no longer holds literally. If the listing fails (offline, gated repo), the preflight falls back to the config-only behaviour.
 
-Operator-approved 2026-11-07 (both notes). Refs #205, #251, #254, #258.
+Operator-approved 2026-11-07 (both notes). Refs #205, #251, #254, #261.
