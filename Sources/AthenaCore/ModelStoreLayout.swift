@@ -40,6 +40,7 @@ public enum ModelStoreLayout {
     /// Sum of the `*.safetensors` shard sizes under `directory`, following
     /// the store-entry symlink and each shard's HF-cache blob symlink. A
     /// per-model admission estimate: file bytes ≥ the tensor bytes MLX maps.
+    /// A shard whose target is missing (dangling link) contributes 0.
     public static func safetensorsBytes(at directory: URL) -> Int {
         let fm = FileManager.default
         // `contentsOfDirectory` does not traverse a symlinked root, and a
@@ -52,7 +53,8 @@ public enum ModelStoreLayout {
                 includingPropertiesForKeys: [.fileSizeKey])
         else { return 0 }
         var total = 0
-        for url in entries where url.pathExtension == "safetensors" {
+        for url in entries
+        where url.pathExtension == "safetensors" && fm.fileExists(atPath: url.path) {
             total +=
                 (try? url.resolvingSymlinksInPath()
                 .resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0

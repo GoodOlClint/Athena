@@ -754,7 +754,7 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
             try id.map(resolve) ?? desiredName ?? residentName
             ?? resolvedDefaultName()
         let bytes = directoryURL(for: model).map(Self.estimateBytes) ?? 0
-        return (model, bytes)
+        return (model, bytes > 0 ? bytes : Self.fallbackEstimateBytes)
     }
 
     /// ADR 026 resolution against the live store scan: a named id matches by
@@ -1477,6 +1477,10 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
     static func estimateBytes(forModelAt directory: URL) -> Int {
         ModelStoreLayout.safetensorsBytes(at: directory)
     }
+
+    /// Admission estimate, in bytes, for a model with no readable weights on
+    /// disk (dangling symlink, pruned blob, interrupted pull).
+    public static let fallbackEstimateBytes = 4 * 1024 * 1024 * 1024
 }
 
 // MARK: - ADR 039 S2 — batch worker (fixed-batch, default-off). Same-file so it

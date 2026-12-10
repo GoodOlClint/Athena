@@ -468,3 +468,32 @@ extension WeightFilesTests {
             e.clientMessage, "Module transcription failed to load model 'parakeet-broken'.")
     }
 }
+
+extension WeightFilesTests {
+    // #231 item 4 — a cold load admitted for a named model loads that model,
+    // not the default: with two models and no default, the default is
+    // ambiguous, so a load that ignored the reservation fails as ambiguous.
+    func testTranscriptionColdLoadBindsReservedModel() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wfres-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for name in ["whisper-a", "whisper-b"] {
+            let d = try whisperDir(weights: ["foo.safetensors"])
+            try FileManager.default.moveItem(at: d, to: root.appendingPathComponent(name))
+        }
+        let mod = MLXTranscriptionModule(modelStoreRoot: root)
+
+        var thrown: (any Error)?
+        do {
+            try await mod.load(
+                reservation: MemoryReservation(
+                    module: .transcription, bytes: 1, model: "whisper-b"))
+        } catch { thrown = error }
+
+        guard let thrown else { return XCTFail("the stand-in weights cannot load") }
+        let e = AthenaError.classify(thrown, module: .transcription)
+        XCTAssertEqual(e.code, "unsupported_transcription_arch", "\(e)")
+        XCTAssertTrue(e.clientMessage.contains("whisper-b"), e.clientMessage)
+    }
+}

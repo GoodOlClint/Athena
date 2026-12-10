@@ -1276,8 +1276,8 @@ extension AthenaServer {
                 code: "model_not_available")
         }
         do {
-            try await governor.ensureLoaded(moduleId)
-            try await governedRebind(moduleId, to: target)
+            try await governor.ensureLoaded(moduleId, model: target)
+            try await governor.gatedRebind(moduleId, sel, to: target)
         } catch let e as AthenaError {
             await audit(
                 request, action: "model.load",
