@@ -353,14 +353,18 @@ extension AthenaServer {
             ) {
                 llm.generateMetered(native)
             }
-        } catch let e as AthenaError {
-            // Classified errors: the M33.1 per-request timeout (504) and any
-            // `.error` chunk the module yielded (e.g. rejected tool call, 502).
-            return Self.error(
-                status: HTTPResponse.Status(code: e.httpStatus),
-                message: e.message, type: e.type, code: e.code)
         } catch {
-            return Self.classified(error, module: .llm)
+            let f = ChatFailure.envelope(for: error)
+            if let detail = f.logDetail {
+                Self.log.warning(
+                    """
+                    governed request failed module=\(ModuleID.llm) \
+                    status=\(f.status) code=\(f.code) \(detail)
+                    """)
+            }
+            return Self.error(
+                status: HTTPResponse.Status(code: f.status),
+                message: f.message, type: f.type, code: f.code)
         }
         // ADR 035 — pull channel-delimited reasoning (`<|channel>thought…
         // <channel|>`) out of the content before anything else; surface it as
@@ -825,11 +829,14 @@ extension AthenaServer {
                         case .startsInReasoning(let b):
                             c.startsInReasoning = b
                         case .error(let athenaErr):
-                            // M49.5.2 — re-throw the classified error so the
-                            // HTTP layer's `do { ... } catch let e as AthenaError`
-                            // returns the right status/code instead of a 200
-                            // with the error text in the chat content.
-                            if c.usage != .zero { await meterFailure(c.usage) }
+                            // M49.5.2 — re-throw so the caller returns the
+                            // error's status/code, never a 200 carrying the
+                            // error text as chat content.
+                            if let u = ChatFailure.usageToMeter(
+                                afterFailure: c.usage)
+                            {
+                                await meterFailure(u)
+                            }
                             throw athenaErr
                         }
                     }
