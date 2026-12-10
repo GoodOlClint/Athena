@@ -155,7 +155,7 @@ public actor AthenaMetrics {
         out += "# TYPE athena_requests_total counter\n"
         out += "athena_requests_total \(s.totalRequests)\n"
         out += "# HELP athena_request_errors_total Requests that "
-        out += "returned >= 400 or threw.\n"
+        out += "returned >= 400 (except 499, client closed) or threw.\n"
         out += "# TYPE athena_request_errors_total counter\n"
         out += "athena_request_errors_total \(s.totalErrors)\n"
         out += "# HELP athena_requests_by_kind_total Requests by "
@@ -205,6 +205,12 @@ public struct MetricsMiddleware<Context: RequestContext>: RouterMiddleware {
         self.metrics = metrics
     }
 
+    /// 499: the client disconnected (`AthenaError.clientClosedRequest`);
+    /// not a daemon failure.
+    public static func countsAsError(status: Int) -> Bool {
+        status >= 400 && status != 499
+    }
+
     static func kind(_ path: String) -> String? {
         if path == "/v1/chat/completions" { return "chat" }
         if path == "/v1/embeddings" { return "embeddings" }
@@ -232,7 +238,7 @@ public struct MetricsMiddleware<Context: RequestContext>: RouterMiddleware {
         await metrics.enter()
         do {
             var resp = try await next(request, context)
-            let isError = resp.status.code >= 400
+            let isError = Self.countsAsError(status: resp.status.code)
             // NA3 — record latency + drop the inflight gauge at body
             // COMPLETION (which, for a streamed response, is after the GPU
             // decode that fills it), not when the handler returns its lazy

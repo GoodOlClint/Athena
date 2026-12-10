@@ -1,4 +1,5 @@
 import AthenaCore
+import AthenaServerKit
 import Foundation
 import MLXLMCommon
 import XCTest
@@ -241,6 +242,31 @@ final class PromptExceedsCapTests: XCTestCase {
     }
     func testAtCapAllowed() {
         XCTAssertFalse(MLXLLMModule.promptExceedsCap(32_768, cap: 32_768))
+    }
+}
+
+/// #248 / #219 — an admitted prompt is reported to the request's progress
+/// counter, so an interrupted generation still meters its prefill; a refused
+/// one is not (it never prefilled).
+final class AdmitPromptProgressTests: XCTestCase {
+    func testAdmittedPromptIsRecordedOnTheProgressCounter() throws {
+        let counter = HeartbeatCounter()
+        try DecodeProgress.$counter.withValue(counter) {
+            try MLXLLMModule.admitPrompt(tokenCount: 1_200, cap: 32_768)
+        }
+        XCTAssertEqual(counter.progressUsage.promptTokens, 1_200)
+    }
+
+    func testRefusedPromptIsNotRecorded() {
+        let counter = HeartbeatCounter()
+        var threw = false
+        DecodeProgress.$counter.withValue(counter) {
+            do {
+                try MLXLLMModule.admitPrompt(tokenCount: 40_000, cap: 32_768)
+            } catch { threw = true }
+        }
+        XCTAssertTrue(threw)
+        XCTAssertEqual(counter.progressUsage.promptTokens, 0)
     }
 }
 

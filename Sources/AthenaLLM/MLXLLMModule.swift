@@ -1455,20 +1455,27 @@ public actor MLXLLMModule: LLMModule, ModelSelectable {
     /// prompt throws `inputTooLong` (400) instead of letting the O(seq²) score
     /// buffer abort the daemon. An explicit operator `0` (≤0) stays the
     /// unbounded opt-out (calibration knob). Called at every `container.prepare`
-    /// chokepoint (runSpeculative + beginGeneration).
+    /// chokepoint (runSpeculative + beginGeneration + the batch submit).
     private func enforcePromptCeiling(tokenCount: Int) throws {
         // ADR 042 — the same resolution `GET /v1/models` publishes as
         // `max_prompt_tokens`, so the advertised ceiling is the enforced one.
         // nil ⇒ the operator's explicit unbounded opt-out.
-        guard
-            let cap = GovernorMemory.effectivePromptTokenCeiling(
+        try Self.admitPrompt(
+            tokenCount: tokenCount,
+            cap: GovernorMemory.effectivePromptTokenCeiling(
                 configured: params.maxPromptTokens,
-                maxBufferBytes: Self.deviceMaxBufferBytes)
-        else { return }
-        if Self.promptExceedsCap(tokenCount, cap: cap) {
+                maxBufferBytes: Self.deviceMaxBufferBytes))
+    }
+
+    /// Refuse an over-ceiling prompt; otherwise report its size to the
+    /// request's progress counter, which meters it if the generation never
+    /// delivers its terminal `.usage` (#248, #219).
+    static func admitPrompt(tokenCount: Int, cap: Int?) throws {
+        if let cap, promptExceedsCap(tokenCount, cap: cap) {
             throw AthenaError.inputTooLong(
                 module: .llm, tokens: tokenCount, maxTokens: cap)
         }
+        DecodeProgress.counter?.recordPromptTokens(tokenCount)
     }
 
     /// Resident footprint estimate = sum of the model's `*.safetensors`

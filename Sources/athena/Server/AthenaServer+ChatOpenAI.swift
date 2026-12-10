@@ -120,11 +120,10 @@ extension AthenaServer {
             body = try JSONDecoder().decode(
                 ChatCompletionRequest.self, from: data)
         } catch {
+            let f = ChatFailure.bodyReadEnvelope(for: error)
             return Self.error(
-                status: .badRequest,
-                message: "Invalid request body: \(error)",
-                type: "invalid_request_error",
-                code: "invalid_body")
+                status: HTTPResponse.Status(code: f.status),
+                message: f.message, type: f.type, code: f.code)
         }
 
         // M31.3: reject params that fight the greedy/MTP/structured
@@ -565,76 +564,6 @@ extension AthenaServer {
         return parts.isEmpty ? "" : " modules=" + parts.joined(separator: ",")
     }
 
-    /// M46.8 — also conforms to `AthenaCore.DecodeProgressCounter`, so
-    /// the synchronous decode loop (`GuidedSubstrate`, incl. logprob
-    /// capture) can increment the
-    /// same counter via the `DecodeProgress.counter` TaskLocal. That
-    /// gets a structured-output decode's per-iteration progress into
-    /// the heartbeat without threading a callback through 5 layers of
-    /// protocol/signature; without it the heartbeat sees `tokens=0`
-    /// for the entire structured decode (the Guide path emits one
-    /// `.text` event at completion, not per-token).
-    final class HeartbeatCounter: @unchecked Sendable, DecodeProgressCounter {
-        struct Snapshot {
-            let tokens: Int
-            let lastLoggedTokens: Int
-            let lastLoggedAt: TimeInterval
-            /// M49.3 — current setup sub-stage (e.g. "compile-dfa",
-            /// "build-vocab"). nil ⇒ either not in setup OR setup
-            /// stage not annotated by the decode path.
-            let setupStage: String?
-        }
-        private let lock = NSLock()
-        private var tokens = 0
-        private var lastLoggedTokens = 0
-        private var lastLoggedAt: TimeInterval = 0
-        private var setupStage: String? = nil
-        /// M60.5 — set by the serve path's task-cancellation handler (client
-        /// disconnect or deadline); polled by the decode loops to stop early.
-        private var cancelled = false
-
-        func cancelGeneration() {
-            lock.lock()
-            defer { lock.unlock() }
-            cancelled = true
-        }
-
-        var isCancelled: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return cancelled
-        }
-
-        func incrementToken() {
-            lock.lock()
-            defer { lock.unlock() }
-            tokens += 1
-        }
-
-        func setSetupStage(_ stage: String?) {
-            lock.lock()
-            defer { lock.unlock() }
-            self.setupStage = stage
-        }
-
-        func snapshot() -> Snapshot {
-            lock.lock()
-            defer { lock.unlock() }
-            return Snapshot(
-                tokens: tokens,
-                lastLoggedTokens: lastLoggedTokens,
-                lastLoggedAt: lastLoggedAt,
-                setupStage: setupStage)
-        }
-
-        func markLogged(elapsedAt: TimeInterval, tokens: Int) {
-            lock.lock()
-            defer { lock.unlock() }
-            self.lastLoggedAt = elapsedAt
-            self.lastLoggedTokens = tokens
-        }
-    }
-
     /// Drain a metered generation under the per-request deadline (M33.1)
     /// and return its text + usage + finish reason. `seconds` = 0 ⇒
     /// unbounded. On overrun it throws `AthenaError.requestTimedOut`
@@ -685,11 +614,27 @@ extension AthenaServer {
         meterFailure: @escaping @Sendable (TokenUsage) async -> Void = { _ in },
         _ eventsBuilder: @escaping @Sendable () -> AsyncStream<GenChunk>
     ) async throws -> GenCollected {
+        let counter = HeartbeatCounter()
+        do {
+            return try await drainMetered(
+                seconds: seconds, counter: counter, eventsBuilder)
+        } catch {
+            if let u = ChatFailure.usageToMeter(
+                reported: counter.reportedUsage,
+                progress: counter.progressUsage)
+            {
+                await meterFailure(u)
+            }
+            throw error
+        }
+    }
+
+    private func drainMetered(
+        seconds: Int, counter: HeartbeatCounter,
+        _ eventsBuilder: @escaping @Sendable () -> AsyncStream<GenChunk>
+    ) async throws -> GenCollected {
         try await withInferenceDeadline(seconds: seconds) {
             let started = Date()
-            // Shared counter the timer task reads + the for-await loop
-            // writes. NSLock-isolated so the cross-task touch is sound.
-            let counter = HeartbeatCounter()
             // Locked defaults — quiet on a healthy short workload (no
             // log emission until 10 s in), informative on a long one
             // (one line every 5 s tells "alive, N tok/s" vs "alive,
@@ -820,7 +765,9 @@ extension AthenaServer {
                         case .text(let chunk):
                             c.text += chunk
                             counter.incrementToken()
-                        case .usage(let u): c.usage = u
+                        case .usage(let u):
+                            c.usage = u
+                            counter.recordReportedUsage(u)
                         case .finish(let r): c.finish = r
                         case .logprobs(let l): c.logprobs = l
                         case .toolCall(let name, let argsJSON):
@@ -832,11 +779,6 @@ extension AthenaServer {
                             // M49.5.2 — re-throw so the caller returns the
                             // error's status/code, never a 200 carrying the
                             // error text as chat content.
-                            if let u = ChatFailure.usageToMeter(
-                                afterFailure: c.usage)
-                            {
-                                await meterFailure(u)
-                            }
                             throw athenaErr
                         }
                     }
@@ -844,6 +786,9 @@ extension AthenaServer {
             } onCancel: {
                 counter.cancelGeneration()
             }
+            // A disconnect ends the drain early without an error; the
+            // partial result must not be returned (or metered) as complete.
+            try Task.checkCancellation()
             return c
         }
     }

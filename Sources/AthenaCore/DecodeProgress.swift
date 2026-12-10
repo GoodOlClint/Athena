@@ -57,9 +57,15 @@ public protocol DecodeProgressCounter: AnyObject, Sendable {
     /// M60.5 — whether `cancelGeneration()` has been called. The decode loops
     /// poll this each iteration and `break`. Default: `false`.
     var isCancelled: Bool { get }
+
+    /// The prompt passed the prefill ceiling and will be prefilled with
+    /// `count` tokens. Lets the serve path meter a generation that ends
+    /// before its terminal `.usage` arrives (#248, #219). Default: no-op.
+    func recordPromptTokens(_ count: Int)
 }
 
 extension DecodeProgressCounter {
+    public func recordPromptTokens(_ count: Int) {}
     public func setSetupStage(_ stage: String?) {}
     public func cancelGeneration() {}
     public var isCancelled: Bool { false }
