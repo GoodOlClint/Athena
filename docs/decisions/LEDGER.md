@@ -31,7 +31,7 @@ One line per ADR: number, title, status, link. Status is taken from each ADR fil
 - [ADR 026 — retire the model allowlist; the model store is the registry](026-retire-allowlist-store-is-registry.md) — Accepted — shipped
 - [ADR 027 — disk-backed KV snapshots (versioned, encrypted, resumable)](027-disk-kv-snapshots.md) — Removed (publication S0)
 - [ADR 028 — Retire DFlash + TurboQuant to track upstream swift-mlx-lm](028-retire-dflash-turboquant-upstream-sync.md) — Accepted — shipped; amended 2026-10-14 (#234: TriAttention refused at `integration-2026-10-14`, parity re-stamped)
-- [ADR 029 — Execution-exclusive inference slot (one Metal-executing tenant at a time)](029-execution-exclusive-inference-slot.md) — Accepted — implemented; disconnect-cancel addendum 2026-09-24 (#209)
+- [ADR 029 — Execution-exclusive inference slot (one Metal-executing tenant at a time)](029-execution-exclusive-inference-slot.md) — Accepted — implemented; disconnect-cancel addendum 2026-09-24 (#209); amended 2026-12-10 (#219: disconnect metering, 499)
 - [ADR 030 — Default-on prefill ceiling + degrade recoverable MLX allocation faults](030-default-prefill-ceiling-and-mlx-fault-degrade.md) — Accepted — Part 1 + Part 2 implemented
 - [ADR 031 — Remove the deprecated `/api/chat` native inference surface](031-remove-deprecated-api-chat.md) — Accepted — implemented
 - [ADR 032 — Gemma 4 MTP speculative decoding (second drafter backend)](032-gemma4-mtp-speculative-decoding.md) — Accepted — implemented + e2e verified
@@ -43,7 +43,7 @@ One line per ADR: number, title, status, link. Status is taken from each ADR fil
 - [ADR 038 — Serialize execution; batch within the span](038-serialize-execution-batch-within-the-span.md) — Accepted — immediate slice shipped
 - [ADR 039 — Per-sequence KV accounting + batch-within-the-span scheduler](039-per-sequence-kv-accounting-and-batch-scheduler.md) — Accepted — S0–S2 shipped
 - [ADR 040 — Publish Athena as a personal-identity public monorepo](040-publish-athena-as-a-personal-identity-public-monorepo.md) — Accepted
-- [ADR 041 — Per-principal token budgets (rolling window)](041-per-principal-token-budgets.md) — Accepted — implemented
+- [ADR 041 — Per-principal token budgets (rolling window)](041-per-principal-token-budgets.md) — Accepted — implemented; amended 2026-12-10 (#248, #219: interrupted generations billed for what they consumed)
 - [ADR 042 — Context-window discovery + exact token counting](042-context-window-discovery-and-token-counting.md) — Accepted — implemented
 - [ADR 043 — Adopt swift-sqlcipher package over vendored SQLCipher amalgamation](043-adopt-swift-sqlcipher-package-over-vendored-sqlcipher-amalgamation.md) — Accepted
 - [ADR 044 — Disable the substrate FoundationModelsIntegration trait (no FoundationModels, no xgrammar)](044-disable-the-substrate-foundationmodelsintegration-trait-no-foundationmodels-no-xgrammar.md) — Accepted

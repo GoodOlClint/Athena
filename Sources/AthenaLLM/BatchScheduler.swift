@@ -41,4 +41,7 @@ public struct BatchPending: Sendable {
     let sampler: RowSampler
     let kvBytes: Int
     let continuation: AsyncStream<GenChunk>.Continuation
+    /// The submitting request's progress counter; the batch worker runs in
+    /// its own task, outside that request's `DecodeProgress` TaskLocal.
+    let progress: (any DecodeProgressCounter)?
 }

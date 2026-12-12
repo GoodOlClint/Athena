@@ -142,6 +142,11 @@ public enum AthenaError: Error, Sendable, Equatable {
     /// `moduleLoadFailed`. Carries the reason and byte count only — never the
     /// model's text, which may hold argument values.
     case rejectedToolCall(reason: String, rawTextByteCount: Int)
+    /// The client went away (disconnect cancelled the request task) before
+    /// a response was ready. 499 is nginx's "client closed request": nobody
+    /// reads the body, and it is not a server failure, so it is neither
+    /// logged as one nor counted in the error metrics.
+    case clientClosedRequest
 
     /// HTTP status the serve path should return for this error.
     public var httpStatus: Int {
@@ -169,6 +174,7 @@ public enum AthenaError: Error, Sendable, Equatable {
         case .notImplemented: return 501
         case .unsupportedTranscriptionArch: return 400
         case .rejectedToolCall: return 502
+        case .clientClosedRequest: return 499
         case .unsupportedEmbeddingModel: return 400
         }
     }
@@ -207,6 +213,7 @@ public enum AthenaError: Error, Sendable, Equatable {
         case .notImplemented: return "not_implemented"
         case .unsupportedTranscriptionArch: return "unsupported_transcription_arch"
         case .rejectedToolCall: return "rejected_tool_call"
+        case .clientClosedRequest: return "client_closed_request"
         case .unsupportedEmbeddingModel: return "unsupported_embedding_model"
         }
     }
@@ -320,6 +327,8 @@ public enum AthenaError: Error, Sendable, Equatable {
         case let .rejectedToolCall(reason, byteCount):
             return "The model produced a tool call that could not be used "
                 + "(\(reason), \(byteCount) bytes). Retry the request."
+        case .clientClosedRequest:
+            return "The client closed the request before it completed."
         case let .unsupportedEmbeddingModel(model, detail):
             return "Embedding model '\(model)' cannot be loaded: \(detail)."
         }
@@ -418,6 +427,7 @@ public enum AthenaError: Error, Sendable, Equatable {
         _ error: any Error, module: ModuleID?
     ) -> AthenaError {
         if let a = error as? AthenaError { return a }
+        if error is CancellationError { return .clientClosedRequest }
         if isMetalOOM(error) {
             return .metalOutOfMemory(
                 module: module, detail: String(describing: error))

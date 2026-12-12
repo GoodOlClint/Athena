@@ -111,8 +111,9 @@ extension AthenaServer {
             body = try JSONDecoder().decode(
                 AnthropicMessagesRequest.self, from: Data(buffer: buffer))
         } catch {
+            let f = ChatFailure.bodyReadEnvelope(for: error)
             return Self.anthropicError(
-                status: .badRequest, message: "Invalid request body: \(error)")
+                status: HTTPResponse.Status(code: f.status), message: f.message)
         }
         let principal = await usagePrincipal(request)
         let lowered: AnthropicMessagesRequest.Lowered
@@ -188,10 +189,16 @@ extension AthenaServer {
                 status: HTTPResponse.Status(code: e.httpStatus),
                 message: e.message)
         } catch {
-            let c = AthenaError.classify(error, module: .llm)
+            let f = ChatFailure.envelope(for: error)
+            if let detail = f.logDetail {
+                Self.log.warning(
+                    """
+                    governed request failed module=\(ModuleID.llm) \
+                    status=\(f.status) code=\(f.code) \(detail)
+                    """)
+            }
             return Self.anthropicError(
-                status: HTTPResponse.Status(code: c.httpStatus),
-                message: c.message)
+                status: HTTPResponse.Status(code: f.status), message: f.message)
         }
         // ADR 035 — strip channel-reasoning so it never leaks into the text.
         // #198 — likewise strip Qwen3.5's `<think>…</think>`; no-op elsewhere.

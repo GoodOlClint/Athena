@@ -17,21 +17,34 @@ public enum ChatFailure {
     }
 
     public static func envelope(for error: any Error) -> Envelope {
-        if let e = error as? AthenaError {
+        let e = AthenaError.classify(error, module: .llm)
+        if error is AthenaError || error is CancellationError {
             return Envelope(
                 status: e.httpStatus, message: e.message, type: e.type,
                 code: e.code, logDetail: nil)
         }
-        let e = AthenaError.classify(error, module: .llm)
         return Envelope(
             status: e.httpStatus, message: e.clientMessage, type: e.type,
             code: e.code, logDetail: e.serverDetail ?? e.message)
     }
 
-    /// Usage to charge when a generation ends in a module `.error` chunk:
-    /// whatever the stream reported before the error, or nil (charge
-    /// nothing) when the failure came before any usage was known.
-    public static func usageToMeter(afterFailure reported: TokenUsage) -> TokenUsage? {
-        reported == .zero ? nil : reported
+    /// Envelope for a failure reading or decoding the request body. A
+    /// cancelled read means the client disconnected mid-upload.
+    public static func bodyReadEnvelope(for error: any Error) -> Envelope {
+        if error is CancellationError { return envelope(for: error) }
+        return Envelope(
+            status: 400, message: "Invalid request body: \(error)",
+            type: "invalid_request_error", code: "invalid_body", logDetail: nil)
+    }
+
+    /// Usage to charge for a generation that did not complete (a module
+    /// `.error` chunk, the request deadline, or a client disconnect): the
+    /// usage the stream reported if it got that far, else the tokens the
+    /// decode had consumed so far, else nothing.
+    public static func usageToMeter(
+        reported: TokenUsage, progress: TokenUsage
+    ) -> TokenUsage? {
+        let u = reported != .zero ? reported : progress
+        return u == .zero ? nil : u
     }
 }

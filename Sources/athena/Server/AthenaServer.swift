@@ -1188,11 +1188,15 @@ struct AthenaServer {
         let e = AthenaError.classify(err, module: module)
         // NE7: log the FULL detail (substrate paths/ids/state) to os_log,
         // but return only the stable, detail-free `e.message` to the client.
-        log.warning(
-            """
-            governed request failed module=\(module) \
-            status=\(e.httpStatus) code=\(e.code) \(e.serverDetail ?? e.message)
-            """)
+        switch e {
+        case .clientClosedRequest: break
+        default:
+            log.warning(
+                """
+                governed request failed module=\(module) \
+                status=\(e.httpStatus) code=\(e.code) \(e.serverDetail ?? e.message)
+                """)
+        }
         let message = e.clientMessage
         return error(
             status: HTTPResponse.Status(code: e.httpStatus),

@@ -1,6 +1,6 @@
 # 041 — Per-principal token budgets (rolling window)
 
-**Status:** Accepted — **IMPLEMENTED 2026-07-25** (A1 `222601b5`, A2 `626886ed`, A3 `5e98a6da`, A4 `1b51bc46`). Brownfield-gated; operator-approved 2026-07-25 (window semantics, budget source, response shape all confirmed by interview). DoD: `deploy/e2e-token-budget.sh` 31/0; usage: `docs/token-budgets.md`. Plan: [`docs/token-budget-and-context-plan.md`](../token-budget-and-context-plan.md). Recorded #193.
+**Status:** Accepted — **IMPLEMENTED 2026-07-25** (A1 `222601b5`, A2 `626886ed`, A3 `5e98a6da`, A4 `1b51bc46`). Brownfield-gated; operator-approved 2026-07-25 (window semantics, budget source, response shape all confirmed by interview). DoD: `deploy/e2e-token-budget.sh` 31/0; usage: `docs/token-budgets.md`. Plan: [`docs/token-budget-and-context-plan.md`](../token-budget-and-context-plan.md). Recorded #193. **Amended 2026-12-10 (#248, #219):** interrupted generations are billed for what they consumed — see the amendment at the end.
 **Date:** 2026-07-25
 **Milestone:** TBD (operability / product surface)
 **Executes:** ADR 007 #9 (token-budget quotas).
@@ -93,3 +93,11 @@ Omitted entirely when the principal has no budget (unlimited) — an absent head
 - Quotas are **inert in loopback dev mode** (ADR 025). Any operator expecting a budget to bound their own dev box will be surprised; `athena doctor` gains a note, and the docs lead with it.
 - The overshoot bound above is a permanent property of the design, not a defect to fix later.
 - ADR 007 is closed by this ADR plus its own #8 amendment: metering is complete for every surface that has tokens, and quotas exist.
+
+## Amendment (2026-12-10, #248, #219) — interrupted generations are billed for what they consumed
+
+Before this change a non-streaming chat generation was metered only from the usage chunk the engine sends at the end. A generation that ended early — at the `request_timeout_secs` deadline, on a client disconnect, or on an error after decode began — never got that chunk, so it metered zero and did not count against the principal's budget, even after a full prefill and a partial decode.
+
+Operator ruling 2026-12-10: such a generation is metered on what it consumed. If the engine reported usage, that is metered; otherwise the prompt tokens (counted from the moment prefill starts) plus the completion tokens decoded so far. A failure before prefill starts meters nothing. The decoded count is a lower bound. This applies to the blocking path of both dialects (`/v1/chat/completions` and `/v1/messages`, through `collectMetered`); the rule is `ChatFailure.usageToMeter` in `Sources/AthenaServerKit/ChatFailure.swift`, fed by `HeartbeatCounter`.
+
+Boundary: streaming requests still meter zero when interrupted, because their usage also arrives only in the terminal chunk; tracked in #277. A disconnect is reported as 499 `client_closed_request` and is not counted in `athena_request_errors_total` (ADR 029 2026-12-10 amendment).
