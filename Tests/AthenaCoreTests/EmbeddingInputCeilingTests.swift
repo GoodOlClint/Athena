@@ -157,3 +157,28 @@ final class EmbeddingInputCeilingTests: XCTestCase {
         XCTAssertEqual(second, 0)
     }
 }
+
+extension EmbeddingInputCeilingTests {
+    // #217 — inside the gate, an embed for a model the slot does not hold
+    // throws the retryable sentinel instead of loading that model there.
+    func testEmbedRefusesInGateSwap() async throws {
+        let dir = try modelDir("rob", type: "roberta")
+        defer {
+            try? FileManager.default.removeItem(
+                at: dir.deletingLastPathComponent())
+        }
+        try Data("x".utf8).write(
+            to: dir.appendingPathComponent("model.safetensors"))
+        let m = MLXEmbeddingModule(modelStoreRoot: dir.deletingLastPathComponent())
+
+        do {
+            _ = try await m.embed(["hi"], model: "rob")
+            XCTFail("expected residentModelChanged")
+        } catch let e as AthenaError {
+            XCTAssertEqual(
+                e,
+                .residentModelChanged(
+                    module: .textEmbedding, requested: "rob", resident: nil))
+        }
+    }
+}

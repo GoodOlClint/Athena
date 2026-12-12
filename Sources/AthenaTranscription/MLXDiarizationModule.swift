@@ -211,12 +211,9 @@ public actor MLXDiarizationModule: DiarizationModule, ModelSelectable {
             // module; the gate serializes this forward against the LLM/audio
             // tenants on the one Metal pool.
             return try await InferenceGate.shared.withExclusiveExecution {
-                // ADR 029 residual (audio) — bind the requested model INSIDE
-                // the gate, and read backend/model AFTER it (in the worker),
-                // so a concurrent different-model rebind can't swap the slot
-                // between the server's preflight rebind and this forward.
+                // ADR 029 (#217) — the worker reads backend/model after this.
                 if let m = requestedModel, !m.isEmpty {
-                    try await self.rebind(to: m)
+                    try await self.requireResident(m)
                 }
                 return try await self.diarizeWorker(samples)
             }
@@ -283,10 +280,9 @@ public actor MLXDiarizationModule: DiarizationModule, ModelSelectable {
         let task = Task { () async throws -> [SpeakerActivityRegion] in
             // ADR 029 — gate the segmentation forward against other tenants.
             try await InferenceGate.shared.withExclusiveExecution {
-                // ADR 029 residual (audio) — in-gate rebind; backend/model
-                // read after it, in the worker.
+                // ADR 029 (#217) — the worker reads backend/model after this.
                 if let m = requestedModel, !m.isEmpty {
-                    try await self.rebind(to: m)
+                    try await self.requireResident(m)
                 }
                 return try await self.segmentWorker(samples)
             }

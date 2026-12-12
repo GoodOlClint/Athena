@@ -292,7 +292,7 @@ extension AthenaServer {
                         eventsBuilder: {
                             deadlineBounded(
                                 seconds: deadlineSecs,
-                                llm.generateMetered(native),
+                                governedGenerate(request, native),
                                 onTimerFired: {
                                     cancelCounter.cancelGeneration()
                                     Self.log.warning(
@@ -317,7 +317,7 @@ extension AthenaServer {
                     id: id, model: model, created: created,
                     events: deadlineBounded(
                         seconds: deadlineSecs,
-                        llm.generateMetered(native),
+                        governedGenerate(request, native),
                         onTimerFired: {
                             // E3 — a deadline truncation must reach the decode
                             // loop, not just close the wire.
@@ -350,7 +350,7 @@ extension AthenaServer {
                 seconds: deadlineSecs,
                 meterFailure: { await meter(principal: principal, usage: $0) }
             ) {
-                llm.generateMetered(native)
+                governedGenerate(request, native)
             }
         } catch {
             let f = ChatFailure.envelope(for: error)

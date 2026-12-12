@@ -42,4 +42,27 @@ extension MemoryGovernor {
             }
         }
     }
+
+    /// Retries after the first attempt when an attempt throws
+    /// `residentModelChanged`.
+    public static let residentChangeRetries = 2
+
+    /// ADR 029 (#217) — run `attempt`; when it throws `residentModelChanged`,
+    /// run `rebind` (the request's governed bind) and try again, up to
+    /// `retries` times. The last attempt's error propagates.
+    public static func retryingResidentChange<T: Sendable>(
+        retries: Int = residentChangeRetries,
+        rebind: () async throws -> Void,
+        _ attempt: () async throws -> T
+    ) async throws -> T {
+        var left = retries
+        while true {
+            do {
+                return try await attempt()
+            } catch AthenaError.residentModelChanged where left > 0 {
+                left -= 1
+                try await rebind()
+            }
+        }
+    }
 }

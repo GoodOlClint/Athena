@@ -239,12 +239,9 @@ public actor MLXTranscriptionModule: TranscriptionModule, ModelSelectable {
         // Metal pool. The actor-isolated worker runs inside the gate via a
         // self-hop so the @Sendable closure never captures actor state.
         try await InferenceGate.shared.withExclusiveExecution {
-            // ADR 029 residual (audio) — bind the requested model INSIDE the
-            // gate so a concurrent different-model rebind can't swap the slot
-            // between the server's preflight rebind and this forward. No-op
-            // when already bound; `decodePCM` reads `engine` after this.
+            // ADR 029 (#217) — `decodePCM` reads `engine` after this.
             if let m = requestedModel, !m.isEmpty {
-                try await self.rebind(to: m)
+                try await self.requireResident(m)
             }
             return try await self.decodePCM(
                 pcm, language: language, wordTimestamps: wordTimestamps)

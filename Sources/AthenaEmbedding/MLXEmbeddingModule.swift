@@ -333,10 +333,8 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
         // ADR 026 — resolve `model` against the store (bare name or full HF
         // id; omit ⇒ configured default / sole model / ambiguity 400).
         let target = try resolve(model)
-        // I2 — serialize: chain after any in-flight embed so the rebind +
-        // forward for THIS request run atomically. Without it a concurrent
-        // embed for a different model swaps the single slot mid-request and
-        // the wrong model serves these texts.
+        // I2 — serialize: chain after any in-flight embed so the resident
+        // check and forward for THIS request run atomically.
         let prior = embedInFlight
         embedSeq &+= 1
         let mySeq = embedSeq
@@ -395,19 +393,13 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
         return buckets
     }
 
-    /// I2 — the serialized embed worker. Runs under the FIFO chain above, so
-    /// the rebind below is never concurrent with another embed; it also
-    /// captures the container handle locally (`liveContainer`) rather than
-    /// re-reading `self.container` after the load `await`.
+    /// I2 — the serialized embed worker, run under the FIFO chain above and
+    /// the inference gate. It captures the container handle locally
+    /// (`liveContainer`) rather than re-reading `self.container` later.
     private func embedSerialized(
         _ texts: [String], target: String
     ) async throws -> EmbeddingBatch {
-        if residentId != target || container == nil {
-            container = nil
-            residentId = nil
-            weightBytes = nil
-            try await loadContainer(target)
-        }
+        try requireResident(target)
         guard let liveContainer = container else {
             throw AthenaError.moduleLoadFailed(
                 .textEmbedding, reason: "embed called before load")

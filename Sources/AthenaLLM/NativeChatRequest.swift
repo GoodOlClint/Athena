@@ -9,12 +9,9 @@ import Foundation
 /// (`speculative`, `chatTemplateKwargs`, …) have a single home each adapter
 /// surfaces in its own idiom (ADR 036 §7, three-rung rule).
 public struct NativeChatRequest: Sendable {
-    /// WP6 (ADR 029 residual) — the requested model, so the engine can bind the
-    /// slot INSIDE its gated decode span. Rebind and decode were two separate
-    /// gate acquisitions, leaving a wrong-model window: A rebinds→X, releases; B
-    /// rebinds→Y; A decodes against Y. Carrying the id here lets `generateMetered`
-    /// re-bind atomically under the same gate (a no-op when already bound). nil ⇒
-    /// use whatever is resident (the server preflight already resolved it).
+    /// The requested model. Inside its gated decode span the engine checks the
+    /// slot still holds it and yields `residentModelChanged` first if not (ADR
+    /// 029, #217). nil ⇒ use whatever is resident.
     public var model: String?
     public var messages: [ChatTurn]
     public var schemaJSON: String?

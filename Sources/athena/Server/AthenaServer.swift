@@ -755,7 +755,10 @@ struct AthenaServer {
             return .fail(Self.classified(error, module: module))
         }
         do {
-            return .ok(try await embedding.embed(inputs, model: model))
+            return .ok(
+                try await retryingResidentChange(
+                    request, .textEmbedding, requested: model
+                ) { try await embedding.embed(inputs, model: model) })
         } catch {
             return .fail(Self.classified(error, module: module))
         }
@@ -831,6 +834,31 @@ struct AthenaServer {
             guard let request else { return }
             await auditRebind(request, module, after ?? "-", before, after)
         }
+    }
+
+    /// ADR 029 (#217) — run `attempt`, re-running the request's governed bind
+    /// when the module found another model resident inside the gate.
+    func retryingResidentChange<T: Sendable>(
+        _ request: Request?, _ module: ModuleID, requested: String?,
+        _ attempt: () async throws -> T
+    ) async throws -> T {
+        try await MemoryGovernor.retryingResidentChange(
+            rebind: { [self] in
+                _ = try await bindForRequest(
+                    request, module, selectable(module), requested: requested)
+            }, attempt)
+    }
+
+    /// `llm.generateMetered(native)`, restarted after the governed bind when
+    /// its first event is `residentModelChanged` (ADR 029, #217).
+    func governedGenerate(
+        _ request: Request?, _ native: NativeChatRequest
+    ) -> AsyncStream<GenChunk> {
+        GenChunk.retryingResidentChange(
+            rebind: { [self] in
+                _ = try await bindForRequest(
+                    request, .llm, llm, requested: native.model)
+            }, { [llm] in llm.generateMetered(native) })
     }
 
     private func auditRebind(
@@ -1179,9 +1207,13 @@ struct AthenaServer {
                 """)
         }
         let message = e.clientMessage
-        return error(
+        var response = error(
             status: HTTPResponse.Status(code: e.httpStatus),
             message: message, type: e.type, code: e.code)
+        if let seconds = e.retryAfterSeconds {
+            response.headers[.retryAfter] = String(seconds)
+        }
+        return response
     }
 }
 
