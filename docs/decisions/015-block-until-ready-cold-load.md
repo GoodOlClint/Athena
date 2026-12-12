@@ -31,7 +31,7 @@ The existing blocking primitive `governor.ensureLoaded` (with in-flight coalesci
 
 4. **Streaming requests emit SSE keep-alives during the load.** For a streamed chat hitting a local cold-load, the daemon starts the SSE response and emits `: loading` comment frames on a timer until the model is ready, then streams tokens — so reverse proxies don't idle-time- out and the client sees liveness. Non-streaming requests (and embeddings/audio) block silently up to the budget.
 
-5. **Real load faults surface immediately, never as a wait.** A failed load (`lastLoadError`), an over-budget admission (`memory_budget_exceeded`), or a missing model (`model_not_available`) returns its real status at once — the bounded wait only covers a genuinely in-progress local load.
+5. **Real load faults surface immediately, never as a wait.** A failed load (`lastLoadError`), an over-budget admission (`memory_budget_exceeded`, 503; or `model_exceeds_memory_budget`, 400, for a model that can never fit the budget — ADR 023 amendment), or a missing model (`model_not_available`) returns its real status at once — the bounded wait only covers a genuinely in-progress local load.
 
 ## Consequences
 

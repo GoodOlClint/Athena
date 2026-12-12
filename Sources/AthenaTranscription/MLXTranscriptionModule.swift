@@ -90,7 +90,8 @@ public actor MLXTranscriptionModule: TranscriptionModule, ModelSelectable {
 
     public func load(reservation: MemoryReservation) async throws {
         if engine != nil { return }
-        try await loadModel(id: residentId ?? resolve(nil))
+        try await loadModel(
+            id: reservation.model.map(resolve) ?? residentId ?? resolve(nil))
     }
 
     private func loadModel(id canonical: String) async throws {

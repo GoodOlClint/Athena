@@ -199,7 +199,11 @@ public actor MemoryGovernor {
     /// doesn't consume this. Keyed by the model the failed load was bound to,
     /// so `awaitLoad`/`beginLoadIfNeeded` never surface a failure of one model
     /// to a request for another.
-    private var lastLoadError: [FootprintKey: Error] = [:]
+    private var lastLoadError: [FootprintKey: (at: UInt64, error: Error)] = [:]
+    /// Ordering stamp for load outcomes, and each slot's last successful load:
+    /// a failure recorded before the slot's last success is stale (#270).
+    private var loadOutcomeSeq: UInt64 = 0
+    private var lastLoadSuccess: [ModuleID: UInt64] = [:]
     /// The model the most recent load of each slot was bound to.
     private var lastAttempt: [ModuleID: FootprintKey] = [:]
     /// M54.3 — modules with an operator-action model pull in flight
@@ -229,7 +233,11 @@ public actor MemoryGovernor {
     }
     private var learnedFootprint: [FootprintKey: Int] = [:]
     /// The last rebind queued per slot; each rebind waits for the one before.
-    private var rebindTail: [ModuleID: Task<Void, Never>] = [:]
+    private var rebindTail: [ModuleID: (seq: UInt64, task: Task<Void, Never>)] =
+        [:]
+    private var rebindSeq: UInt64 = 0
+    /// Slots with a rebind queued or running.
+    var rebindsPending: Int { rebindTail.count }
     /// Keep one request's KV headroom (`promptCacheCapBytes`, the per-request
     /// KV bound the LLM enforces at preflight) free whenever the LLM is
     /// resident: weights that fit the budget with no room for their own KV
@@ -355,9 +363,7 @@ public actor MemoryGovernor {
         // with the real `memory_budget_exceeded` instead of perpetual
         // `module_loading`. Cleared as we surface it so the next request
         // retries fresh rather than wedging on a transient.
-        if let err = lastLoadError.removeValue(
-            forKey: FootprintKey(module: id, model: bound))
-        {
+        if let err = takeLoadError(FootprintKey(module: id, model: bound)) {
             throw err
         }
         startLoad(id, model: bound)
@@ -373,6 +379,20 @@ public actor MemoryGovernor {
         return Self.nonEmpty(
             (try? await admissionEstimate(id, module, model: model))?.model)
             ?? model
+    }
+
+    private func recordLoadError(_ key: FootprintKey, _ error: Error) {
+        loadOutcomeSeq &+= 1
+        lastLoadError[key] = (loadOutcomeSeq, error)
+    }
+
+    /// Consume the failure recorded for `key`, unless the slot has loaded
+    /// successfully since it was recorded.
+    private func takeLoadError(_ key: FootprintKey) -> Error? {
+        guard let entry = lastLoadError.removeValue(forKey: key),
+            entry.at > lastLoadSuccess[key.module] ?? 0
+        else { return nil }
+        return entry.error
     }
 
     /// An empty model id is the display form of "no model chosen".
@@ -412,9 +432,11 @@ public actor MemoryGovernor {
     }
 
     /// Ensure the module is loaded and bill its memory. Concurrent callers
-    /// for the same module await a single shared load. Throws
-    /// `AthenaError.memoryBudgetExceeded` (→ 503) when admission fails.
-    public func ensureLoaded(_ id: ModuleID) async throws {
+    /// for the same module await a single shared load. A cold load binds
+    /// `model` (nil ⇒ the module's cold-load target). Throws
+    /// `AthenaError.modelExceedsBudget` (→ 400) for a model that can never fit
+    /// and `AthenaError.memoryBudgetExceeded` (→ 503) when admission fails.
+    public func ensureLoaded(_ id: ModuleID, model: String? = nil) async throws {
         guard entries[id] != nil else {
             throw AthenaError.moduleNotRegistered(id)
         }
@@ -432,7 +454,9 @@ public actor MemoryGovernor {
         }
         loadSeq &+= 1
         let token = loadSeq
-        let task = Task<Void, Error> { try await self.performLoad(id) }
+        let task = Task<Void, Error> {
+            try await self.performLoad(id, model: model)
+        }
         inFlight[id] = task
         inFlightToken[id] = token
         // E2 — clear only our own generation; a load that replaced us while
@@ -497,7 +521,7 @@ public actor MemoryGovernor {
                     }
                 }
                 // Surface a real prior failure (same as `beginLoadIfNeeded`).
-                if let err = lastLoadError.removeValue(forKey: key) {
+                if let err = takeLoadError(key) {
                     throw err
                 }
                 // Start this caller's load unless the attempt that just ended
@@ -618,7 +642,7 @@ public actor MemoryGovernor {
                 for: estimate, requestedBy: id, model: model)
         } catch {
             let classified = AthenaError.classify(error, module: id)
-            lastLoadError[FootprintKey(module: id, model: model)] = classified
+            recordLoadError(FootprintKey(module: id, model: model), classified)
             entries[id]?.unloadedReason = .loadFailed
             throw classified
         }
@@ -664,7 +688,7 @@ public actor MemoryGovernor {
             // M62 — remember it so the non-blocking `beginLoadIfNeeded` path
             // surfaces the real reason to the next caller instead of a
             // perpetual `module_loading` 503.
-            lastLoadError[FootprintKey(module: id, model: model)] = classified
+            recordLoadError(FootprintKey(module: id, model: model), classified)
             throw classified
         }
         entries[id]?.state = .loaded
@@ -674,6 +698,8 @@ public actor MemoryGovernor {
         entries[id]?.unloadedReason = nil
         // M62 — a success clears the prior failure of this model
         lastLoadError[FootprintKey(module: id, model: model)] = nil
+        loadOutcomeSeq &+= 1
+        lastLoadSuccess[id] = loadOutcomeSeq
 
         // M56 — name WHICH model loaded, its real footprint, and how long
         // it took, so a sysadmin sees "loaded <id> (<bytes>) in <ms>"
@@ -735,17 +761,22 @@ public actor MemoryGovernor {
     /// `rebind`) under the same admission and reconcile as a cold load, so a
     /// slot admitted for a small model cannot swap in a large one unchecked
     /// and `residentBytes` follows the resident model. Rebinds of one slot run
-    /// one at a time; a no-op rebind (target already resident) just runs
-    /// `perform`.
+    /// one at a time; a no-op rebind (target already resident) returns
+    /// without running `perform`.
     public func rebind(
         _ id: ModuleID, to model: String?,
         perform: @Sendable () async throws -> Void
     ) async throws {
         let previous = rebindTail[id]
         let (turn, done) = AsyncStream<Void>.makeStream()
-        rebindTail[id] = Task { for await _ in turn {} }
-        defer { done.finish() }
-        await previous?.value
+        rebindSeq &+= 1
+        let mine = rebindSeq
+        rebindTail[id] = (mine, Task { for await _ in turn {} })
+        defer {
+            done.finish()
+            if rebindTail[id]?.seq == mine { rebindTail[id] = nil }
+        }
+        await previous?.task.value
         try await rebindSerialized(id, to: model, perform: perform)
     }
 
@@ -756,15 +787,21 @@ public actor MemoryGovernor {
         guard let module = entries[id]?.module else {
             throw AthenaError.moduleNotRegistered(id)
         }
+        let sel = module as? any ModelSelectable
+        if let model, entries[id]?.state == .loaded,
+            await sel?.residentModelId() == model
+        {
+            return
+        }
         let (target, estimate) = try await admissionEstimate(
             id, module, model: model)
         if entries[id]?.state != .loaded { try await ensureLoaded(id) }
-        let sel = module as? any ModelSelectable
         let resident = await sel?.residentModelId()
-        guard let sel, resident != target else {
+        guard let sel else {
             try await perform()
             return
         }
+        if resident == target { return }
         guard entries[id]?.state == .loaded, let old = entries[id]?.reservation
         else { throw Self.slotLost(id) }
         // The swap drops the old model before loading the new one, so admit
@@ -784,41 +821,42 @@ public actor MemoryGovernor {
             id,
             "rebinding \(resident ?? "-") → \(target ?? "-") "
                 + "(estimate \(Self.fmtBytes(estimate)))")
+        var failure: Error?
         do {
             try await perform()
         } catch {
-            let now = await sel.residentModelId()
-            if let res = entries[id]?.reservation {
-                if now == nil {
-                    residentBytes -= res.bytes
-                    entries[id]?.reservation = nil
-                    entries[id]?.state = .unloaded
-                    entries[id]?.unloadedReason = .loadFailed
-                } else if now == resident {
-                    residentBytes += held.bytes - res.bytes
-                    entries[id]?.reservation = held
-                }
-            }
+            failure = error
             onEvent?(
                 id, "rebind failed after \(Self.ms(since: started)): \(error)")
-            throw error
         }
-        guard await sel.residentModelId() == target,
-            entries[id]?.state == .loaded
-        else { return }
-        entries[id]?.model = target
-        entries[id]?.measured = false
-        // The process-wide probe cannot attribute a swap (the old model's
-        // freed buffers land in the MLX cache inside the same delta), so the
-        // module's own post-swap self-report is the measurement.
-        let observed = await module.residentBytes
-        onEvent?(
-            id,
-            "rebound to \(target ?? "-") "
-                + "(\(Self.fmtBytes(observed > 0 ? observed : estimate))) "
-                + "in \(Self.ms(since: started))")
-        reconcile(id, observed: observed > 0 ? observed : estimate)
-        if observed <= 0 { entries[id]?.measured = false }
+        let now = await sel.residentModelId()
+        if let res = entries[id]?.reservation {
+            if now == nil {
+                residentBytes -= res.bytes
+                entries[id]?.reservation = nil
+                entries[id]?.state = .unloaded
+                entries[id]?.unloadedReason = .loadFailed
+            } else if now == resident {
+                residentBytes += held.bytes - res.bytes
+                entries[id]?.reservation = held
+            } else if entries[id]?.state == .loaded {
+                // Whatever model the swap left resident is measured, so the
+                // reservation never keeps `max(old, new)` under a stale model.
+                entries[id]?.model = now
+                entries[id]?.measured = false
+                let observed = await module.residentBytes
+                if failure == nil {
+                    onEvent?(
+                        id,
+                        "rebound to \(now ?? "-") "
+                            + "(\(Self.fmtBytes(observed > 0 ? observed : estimate))) "
+                            + "in \(Self.ms(since: started))")
+                }
+                reconcile(id, observed: observed > 0 ? observed : estimate)
+                if observed <= 0 { entries[id]?.measured = false }
+            }
+        }
+        if let failure { throw failure }
     }
 
     private static func slotLost(_ id: ModuleID) -> AthenaError {

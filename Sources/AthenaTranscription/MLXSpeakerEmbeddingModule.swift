@@ -74,7 +74,8 @@ public actor MLXSpeakerEmbeddingModule: SpeakerEmbeddingModule,
 
     public func load(reservation: MemoryReservation) async throws {
         if model != nil { return }
-        try await loadModel(id: residentId ?? resolve(nil))
+        try await loadModel(
+            id: reservation.model.map(resolve) ?? residentId ?? resolve(nil))
     }
 
     private func loadModel(id canonical: String) async throws {
