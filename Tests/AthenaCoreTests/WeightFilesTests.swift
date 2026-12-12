@@ -497,3 +497,30 @@ extension WeightFilesTests {
         XCTAssertTrue(e.clientMessage.contains("whisper-b"), e.clientMessage)
     }
 }
+
+extension WeightFilesTests {
+    // #217 — inside the gate, a transcription for a model the slot does not
+    // hold throws the retryable sentinel instead of loading that model there.
+    func testTranscriptionRefusesInGateSwap() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wf217-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for name in ["whisper-a", "whisper-b"] {
+            let d = try whisperDir(weights: ["foo.safetensors"])
+            try FileManager.default.moveItem(at: d, to: root.appendingPathComponent(name))
+        }
+        let mod = MLXTranscriptionModule(modelStoreRoot: root)
+
+        do {
+            _ = try await mod.transcribePCM(
+                [], language: nil, wordTimestamps: false, requestedModel: "whisper-b")
+            XCTFail("expected residentModelChanged")
+        } catch let e as AthenaError {
+            XCTAssertEqual(
+                e,
+                .residentModelChanged(
+                    module: .transcription, requested: "whisper-b", resident: nil))
+        }
+    }
+}

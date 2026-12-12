@@ -292,7 +292,7 @@ extension AthenaServer {
                         eventsBuilder: {
                             deadlineBounded(
                                 seconds: deadlineSecs,
-                                llm.generateMetered(native),
+                                governedGenerate(request, native),
                                 onTimerFired: {
                                     cancelCounter.cancelGeneration()
                                     Self.log.warning(
@@ -317,7 +317,7 @@ extension AthenaServer {
                     id: id, model: model, created: created,
                     events: deadlineBounded(
                         seconds: deadlineSecs,
-                        llm.generateMetered(native),
+                        governedGenerate(request, native),
                         onTimerFired: {
                             // E3 — a deadline truncation must reach the decode
                             // loop, not just close the wire.
@@ -350,7 +350,7 @@ extension AthenaServer {
                 seconds: deadlineSecs,
                 meterFailure: { await meter(principal: principal, usage: $0) }
             ) {
-                llm.generateMetered(native)
+                governedGenerate(request, native)
             }
         } catch {
             let f = ChatFailure.envelope(for: error)
@@ -361,9 +361,13 @@ extension AthenaServer {
                     status=\(f.status) code=\(f.code) \(detail)
                     """)
             }
-            return Self.error(
+            var response = Self.error(
                 status: HTTPResponse.Status(code: f.status),
                 message: f.message, type: f.type, code: f.code)
+            if let seconds = f.retryAfterSeconds {
+                response.headers[.retryAfter] = String(seconds)
+            }
+            return response
         }
         // ADR 035 — pull channel-delimited reasoning (`<|channel>thought…
         // <channel|>`) out of the content before anything else; surface it as

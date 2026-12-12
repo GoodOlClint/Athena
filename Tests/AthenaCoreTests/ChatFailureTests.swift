@@ -3,6 +3,22 @@ import AthenaServerKit
 import XCTest
 
 final class ChatFailureTests: XCTestCase {
+    // #217 — an exhausted resident-change retry on the blocking chat path
+    // carries the retry delay the response header needs.
+    func testResidentModelChangedCarriesRetryAfter() {
+        let f = ChatFailure.envelope(
+            for: AthenaError.residentModelChanged(
+                module: .llm, requested: "b", resident: "a"))
+        XCTAssertEqual(f.status, 503)
+        XCTAssertEqual(f.code, "model_contended")
+        XCTAssertEqual(f.retryAfterSeconds, 1)
+        XCTAssertNil(
+            ChatFailure.envelope(
+                for: AthenaError.modelNotAvailable(
+                    requested: "x", available: [])
+            ).retryAfterSeconds)
+    }
+
     func testRejectedToolCallMapsTo502ServerError() {
         let f = ChatFailure.envelope(
             for: AthenaError.rejectedToolCall(

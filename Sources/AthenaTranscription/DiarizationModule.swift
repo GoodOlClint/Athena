@@ -143,7 +143,8 @@ public actor StubDiarizationModule: DiarizationModule, ModelSelectable {
     public func diarize(
         audio: Data, filename: String?, requestedModel: String? = nil
     ) async throws -> DiarizationResult {
-        // Same atomic rebind-then-serve as the MLX module (ADR 009).
+        // The stub has no gate, so it selects in-call; the MLX module
+        // refuses a mismatch with `residentModelChanged` instead (#217).
         if let m = requestedModel, !m.isEmpty { try await rebind(to: m) }
         return DiarizationResult(
             turns: [DiarizationTurn(start: 0, end: 0, speaker: 0)],

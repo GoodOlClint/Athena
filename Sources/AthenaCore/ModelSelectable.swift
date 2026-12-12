@@ -70,6 +70,22 @@ extension ModelSelectable {
     }
 }
 
+extension ModelSelectable {
+    /// ADR 029 (#217) — call inside the inference gate, before any work: the
+    /// slot must already hold `requested` (matched by store identity). A swap
+    /// here would load weights without admission, so a mismatch throws the
+    /// retryable `residentModelChanged` instead.
+    public func requireResident(_ requested: String) throws {
+        let target =
+            allowedModelIds().canonicalByStoreIdentity(requested) ?? requested
+        let resident = residentModelId()
+        guard resident == target else {
+            throw AthenaError.residentModelChanged(
+                module: moduleID, requested: target, resident: resident)
+        }
+    }
+}
+
 extension ModelSelectable where Self: InferenceModule {
     public func admissionEstimate(forModel id: String?) throws
         -> (model: String, bytes: Int)

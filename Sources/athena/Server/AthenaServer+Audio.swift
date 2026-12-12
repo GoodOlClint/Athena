@@ -128,11 +128,15 @@ extension AthenaServer {
 
         let result: TranscriptionResult
         do {
-            result = try await transcription.transcribe(
-                audio: file.data, filename: file.filename,
-                language: form.text("language"),
-                wordTimestamps: wantWords,
-                requestedModel: form.text("model"))
+            result = try await retryingResidentChange(
+                request, .transcription, requested: form.text("model")
+            ) {
+                try await transcription.transcribe(
+                    audio: file.data, filename: file.filename,
+                    language: form.text("language"),
+                    wordTimestamps: wantWords,
+                    requestedModel: form.text("model"))
+            }
         } catch {
             return Self.classified(error, module: .transcription)
         }
@@ -327,10 +331,14 @@ extension AthenaServer {
             var pcm = try await VideoAudioTrack.extractPCM(
                 from: file.data, filename: file.filename, module: .transcription)
             defer { ProcessHardening.secureZero(&pcm) }  // ADR 024 T2
-            result = try await transcription.transcribePCM(
-                pcm, language: form.text("language"),
-                wordTimestamps: wantWords,
-                requestedModel: form.text("model"))
+            result = try await retryingResidentChange(
+                request, .transcription, requested: form.text("model")
+            ) {
+                try await transcription.transcribePCM(
+                    pcm, language: form.text("language"),
+                    wordTimestamps: wantWords,
+                    requestedModel: form.text("model"))
+            }
         } catch {
             return Self.classified(error, module: .transcription)
         }
@@ -395,9 +403,13 @@ extension AthenaServer {
 
         let r: DiarizationResult
         do {
-            r = try await diarization.diarize(
-                audio: file.data, filename: file.filename,
-                requestedModel: form.text("model"))
+            r = try await retryingResidentChange(
+                request, .diarization, requested: form.text("model")
+            ) {
+                try await diarization.diarize(
+                    audio: file.data, filename: file.filename,
+                    requestedModel: form.text("model"))
+            }
         } catch {
             return Self.classified(error, module: .diarization)
         }
@@ -475,9 +487,13 @@ extension AthenaServer {
         // 1. Learned segmentation → per-window locally-tagged regions.
         let regions: [SpeakerActivityRegion]
         do {
-            regions = try await diarization.segment(
-                audio: file.data, filename: file.filename,
-                requestedModel: form.text("model"))
+            regions = try await retryingResidentChange(
+                request, .diarization, requested: form.text("model")
+            ) {
+                try await diarization.segment(
+                    audio: file.data, filename: file.filename,
+                    requestedModel: form.text("model"))
+            }
         } catch {
             return Self.classified(error, module: .diarization)
         }
@@ -686,10 +702,14 @@ extension AthenaServer {
 
         let result: SpeakerEmbeddingResult
         do {
-            result = try await speakerEmbedding.embed(
-                audio: file.data, filename: file.filename,
-                segments: segments,
-                requestedModel: form.text("model"))
+            result = try await retryingResidentChange(
+                request, .speakerEmbedding, requested: form.text("model")
+            ) {
+                try await speakerEmbedding.embed(
+                    audio: file.data, filename: file.filename,
+                    segments: segments,
+                    requestedModel: form.text("model"))
+            }
         } catch {
             return Self.classified(error, module: .speakerEmbedding)
         }

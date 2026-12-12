@@ -25,8 +25,8 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
     /// ADR 026 — the selectable set is the store's embedding models, scanned
     /// live via `ModelSupport`; `configuredDefault` is the per-module TOML
     /// default used when a request omits `model` (nil ⇒ ambiguity rule). The
-    /// single resident slot is rebound to whichever model a request asks for;
-    /// a model absent from the store is a `modelNotAvailable` 400 — a request
+    /// single resident slot serves one model at a time (rebound through the
+    /// governor); a model absent from the store is a `modelNotAvailable` 400 — a request
     /// can never trigger an arbitrary HF download.
     private let configuredDefault: String?
     private let estimatedBytes: Int
@@ -255,8 +255,9 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
     /// tokenize→pad→mask→pool flow.
     ///
     /// M39: `model` selects from `allowedModelIds` (nil ⇒ default). If the
-    /// requested model isn't the resident one, the slot is rebound
-    /// (unload current → load requested) before embedding. An id outside
+    /// requested model isn't the resident one, this throws
+    /// `residentModelChanged` (the server rebinds through the governor and
+    /// retries, ADR 029 / #217). An id outside
     /// the set throws `modelNotAvailable` (400) — never a silent
     /// wrong-dimension fallback, never an on-request download. The
     /// returned batch reports the id actually served.
@@ -333,10 +334,8 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
         // ADR 026 — resolve `model` against the store (bare name or full HF
         // id; omit ⇒ configured default / sole model / ambiguity 400).
         let target = try resolve(model)
-        // I2 — serialize: chain after any in-flight embed so the rebind +
-        // forward for THIS request run atomically. Without it a concurrent
-        // embed for a different model swaps the single slot mid-request and
-        // the wrong model serves these texts.
+        // I2 — serialize: chain after any in-flight embed so the resident
+        // check and forward for THIS request run atomically.
         let prior = embedInFlight
         embedSeq &+= 1
         let mySeq = embedSeq
@@ -395,19 +394,13 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
         return buckets
     }
 
-    /// I2 — the serialized embed worker. Runs under the FIFO chain above, so
-    /// the rebind below is never concurrent with another embed; it also
-    /// captures the container handle locally (`liveContainer`) rather than
-    /// re-reading `self.container` after the load `await`.
+    /// I2 — the serialized embed worker, run under the FIFO chain above and
+    /// the inference gate. It captures the container handle locally
+    /// (`liveContainer`) rather than re-reading `self.container` later.
     private func embedSerialized(
         _ texts: [String], target: String
     ) async throws -> EmbeddingBatch {
-        if residentId != target || container == nil {
-            container = nil
-            residentId = nil
-            weightBytes = nil
-            try await loadContainer(target)
-        }
+        try requireResident(target)
         guard let liveContainer = container else {
             throw AthenaError.moduleLoadFailed(
                 .textEmbedding, reason: "embed called before load")

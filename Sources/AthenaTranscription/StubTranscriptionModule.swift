@@ -100,8 +100,8 @@ public actor StubTranscriptionModule: TranscriptionModule, ModelSelectable {
         _ pcm: [Float], language: String?, wordTimestamps: Bool,
         requestedModel: String? = nil
     ) async throws -> TranscriptionResult {
-        // Same atomic rebind-then-serve as the MLX module, so the stub tier
-        // exercises the decision behavior (ADR 009).
+        // The stub has no gate, so it selects in-call; the MLX module
+        // refuses a mismatch with `residentModelChanged` instead (#217).
         if let m = requestedModel, !m.isEmpty { try await rebind(to: m) }
         let words =
             wordTimestamps

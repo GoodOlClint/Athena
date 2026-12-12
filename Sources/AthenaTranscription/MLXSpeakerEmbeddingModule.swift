@@ -133,10 +133,9 @@ public actor MLXSpeakerEmbeddingModule: SpeakerEmbeddingModule,
         // other tenants via an actor self-hop (the @Sendable closure never
         // captures the non-Sendable model).
         try await InferenceGate.shared.withExclusiveExecution {
-            // ADR 029 residual (audio) — in-gate rebind; `embedWorker` reads
-            // `model` after it.
+            // ADR 029 (#217) — `embedWorker` reads `model` after this.
             if let m = requestedModel, !m.isEmpty {
-                try await self.rebind(to: m)
+                try await self.requireResident(m)
             }
             return try await self.embedWorker(
                 audio: audio, filename: filename, segments: segments)

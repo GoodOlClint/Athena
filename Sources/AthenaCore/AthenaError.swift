@@ -147,6 +147,16 @@ public enum AthenaError: Error, Sendable, Equatable {
     /// reads the body, and it is not a server failure, so it is neither
     /// logged as one nor counted in the error metrics.
     case clientClosedRequest
+    /// ADR 029 (#217) — inside the inference gate the slot held another model
+    /// than the one the request was admitted for, so the module refused to
+    /// swap without admission. Thrown before any work; the server re-runs the
+    /// governed bind and retries (`MemoryGovernor.residentChangeRetries`), and
+    /// only an exhausted retry reaches the client: 503 with `Retry-After`.
+    case residentModelChanged(module: ModuleID, requested: String, resident: String?)
+    /// The module's cold load outlived the request's wait budget
+    /// (`cold_load_wait_secs`). 503 `module_loading` with `Retry-After: 5`,
+    /// the same answer as a cold request that times out.
+    case moduleLoading(ModuleID)
 
     /// HTTP status the serve path should return for this error.
     public var httpStatus: Int {
@@ -176,6 +186,8 @@ public enum AthenaError: Error, Sendable, Equatable {
         case .rejectedToolCall: return 502
         case .clientClosedRequest: return 499
         case .unsupportedEmbeddingModel: return 400
+        case .residentModelChanged: return 503
+        case .moduleLoading: return 503
         }
     }
 
@@ -215,6 +227,8 @@ public enum AthenaError: Error, Sendable, Equatable {
         case .rejectedToolCall: return "rejected_tool_call"
         case .clientClosedRequest: return "client_closed_request"
         case .unsupportedEmbeddingModel: return "unsupported_embedding_model"
+        case .residentModelChanged: return "model_contended"
+        case .moduleLoading: return "module_loading"
         }
     }
 
@@ -331,6 +345,22 @@ public enum AthenaError: Error, Sendable, Equatable {
             return "The client closed the request before it completed."
         case let .unsupportedEmbeddingModel(model, detail):
             return "Embedding model '\(model)' cannot be loaded: \(detail)."
+        case let .residentModelChanged(module, requested, _):
+            return "The \(module.rawValue) slot kept switching away from "
+                + "model '\(requested)' under concurrent requests for other "
+                + "models. Retry shortly."
+        case let .moduleLoading(module):
+            return "module \(module.rawValue) is loading; retry shortly"
+        }
+    }
+
+    /// Seconds for a `Retry-After` header, for the errors a client should
+    /// retry after a pause.
+    public var retryAfterSeconds: Int? {
+        switch self {
+        case .residentModelChanged: return 1
+        case .moduleLoading: return 5
+        default: return nil
         }
     }
 
@@ -362,6 +392,8 @@ public enum AthenaError: Error, Sendable, Equatable {
         case let .audioFormatUnsupported(_, detail): return detail
         case let .rejectedToolCall(reason, byteCount):
             return "reason=\(reason) raw_bytes=\(byteCount)"
+        case let .residentModelChanged(_, requested, resident):
+            return "requested=\(requested) resident=\(resident ?? "-")"
         default: return nil
         }
     }

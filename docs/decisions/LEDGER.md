@@ -25,13 +25,13 @@ One line per ADR: number, title, status, link. Status is taken from each ADR fil
 - [ADR 020 — multi-backend transcription (Whisper + Parakeet)](020-multi-backend-transcription.md) — Accepted — shipped
 - [ADR 021 — unified model-support classification + pre-pull preflight](021-model-support-preflight.md) — Accepted — shipped; amended 2026-11-07 (#251, #261)
 - [ADR 022 — video support: transcription + keyframe description](022-video-transcription-and-description.md) — M78.1 shipped; M78.2 proposed/deferred
-- [ADR 023 — governor memory-accounting truthfulness + serve-path cache bound](023-governor-memory-accounting-truthfulness.md) — Accepted — all slices shipped; amended 2026-09-24 (#206); amended 2026-12-10 (#281)
+- [ADR 023 — governor memory-accounting truthfulness + serve-path cache bound](023-governor-memory-accounting-truthfulness.md) — Accepted — all slices shipped; amended 2026-09-24 (#206); amended 2026-12-10 (#281); amended 2026-12-12 (#217)
 - [ADR 024 — in-memory data protection against a co-resident adversary](024-in-memory-data-protection-coresident-threat.md) — T1 + T2 retained; T3 removed
 - [ADR 025 — collapse the persistent data tenants (queue + vector DB) and add a stateless loopback mode](025-collapse-persistent-data-tenants.md) — Accepted — all slices shipped
 - [ADR 026 — retire the model allowlist; the model store is the registry](026-retire-allowlist-store-is-registry.md) — Accepted — shipped
 - [ADR 027 — disk-backed KV snapshots (versioned, encrypted, resumable)](027-disk-kv-snapshots.md) — Removed (publication S0)
 - [ADR 028 — Retire DFlash + TurboQuant to track upstream swift-mlx-lm](028-retire-dflash-turboquant-upstream-sync.md) — Accepted — shipped; amended 2026-10-14 (#234: TriAttention refused at `integration-2026-10-14`, parity re-stamped)
-- [ADR 029 — Execution-exclusive inference slot (one Metal-executing tenant at a time)](029-execution-exclusive-inference-slot.md) — Accepted — implemented; disconnect-cancel addendum 2026-09-24 (#209); amended 2026-12-10 (#219: disconnect metering, 499)
+- [ADR 029 — Execution-exclusive inference slot (one Metal-executing tenant at a time)](029-execution-exclusive-inference-slot.md) — Accepted — implemented; disconnect-cancel addendum 2026-09-24 (#209); amended 2026-12-10 (#219: disconnect metering, 499); amended 2026-12-12 (#217: in-gate model check refuses, server retries)
 - [ADR 030 — Default-on prefill ceiling + degrade recoverable MLX allocation faults](030-default-prefill-ceiling-and-mlx-fault-degrade.md) — Accepted — Part 1 + Part 2 implemented
 - [ADR 031 — Remove the deprecated `/api/chat` native inference surface](031-remove-deprecated-api-chat.md) — Accepted — implemented
 - [ADR 032 — Gemma 4 MTP speculative decoding (second drafter backend)](032-gemma4-mtp-speculative-decoding.md) — Accepted — implemented + e2e verified
