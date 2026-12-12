@@ -185,9 +185,13 @@ extension AthenaServer {
                 governedGenerate(request, lowered.native)
             }
         } catch let e as AthenaError {
-            return Self.anthropicError(
+            var response = Self.anthropicError(
                 status: HTTPResponse.Status(code: e.httpStatus),
                 message: e.message)
+            if let seconds = e.retryAfterSeconds {
+                response.headers[.retryAfter] = String(seconds)
+            }
+            return response
         } catch {
             let f = ChatFailure.envelope(for: error)
             if let detail = f.logDetail {

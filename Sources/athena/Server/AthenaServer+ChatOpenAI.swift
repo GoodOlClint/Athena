@@ -361,9 +361,13 @@ extension AthenaServer {
                     status=\(f.status) code=\(f.code) \(detail)
                     """)
             }
-            return Self.error(
+            var response = Self.error(
                 status: HTTPResponse.Status(code: f.status),
                 message: f.message, type: f.type, code: f.code)
+            if let seconds = f.retryAfterSeconds {
+                response.headers[.retryAfter] = String(seconds)
+            }
+            return response
         }
         // ADR 035 — pull channel-delimited reasoning (`<|channel>thought…
         // <channel|>`) out of the content before anything else; surface it as

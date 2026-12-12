@@ -62,6 +62,7 @@ extension MemoryGovernor {
             } catch AthenaError.residentModelChanged where left > 0 {
                 left -= 1
                 try await rebind()
+                try Task.checkCancellation()
             }
         }
     }

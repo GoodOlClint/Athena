@@ -844,7 +844,7 @@ struct AthenaServer {
     ) async throws -> T {
         try await MemoryGovernor.retryingResidentChange(
             rebind: { [self] in
-                _ = try await bindForRequest(
+                try await rebindForRetry(
                     request, module, selectable(module), requested: requested)
             }, attempt)
     }
@@ -856,9 +856,23 @@ struct AthenaServer {
     ) -> AsyncStream<GenChunk> {
         GenChunk.retryingResidentChange(
             rebind: { [self] in
-                _ = try await bindForRequest(
+                try await rebindForRetry(
                     request, .llm, llm, requested: native.model)
             }, { [llm] in llm.generateMetered(native) })
+    }
+
+    /// The retry's governed bind; a cold load that outlives the wait budget
+    /// ends the retry as `module_loading`.
+    private func rebindForRetry(
+        _ request: Request?, _ module: ModuleID, _ sel: any ModelSelectable,
+        requested: String?
+    ) async throws {
+        switch try await bindForRequest(
+            request, module, sel, requested: requested)
+        {
+        case .loaded: return
+        case .loading: throw AthenaError.moduleLoading(module)
+        }
     }
 
     private func auditRebind(

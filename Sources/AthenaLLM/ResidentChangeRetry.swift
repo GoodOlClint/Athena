@@ -22,6 +22,7 @@ extension GenChunk {
                         left -= 1
                         do {
                             try await rebind()
+                            if Task.isCancelled { break }
                             continue
                         } catch {
                             continuation.yield(

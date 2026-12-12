@@ -130,7 +130,8 @@ public actor StubSpeakerEmbeddingModule: SpeakerEmbeddingModule,
         audio: Data, filename: String?, segments: [SpeakerSegmentRequest],
         requestedModel: String? = nil
     ) async throws -> SpeakerEmbeddingResult {
-        // Same atomic rebind-then-serve as the MLX module (ADR 009).
+        // The stub has no gate, so it selects in-call; the MLX module
+        // refuses a mismatch with `residentModelChanged` instead (#217).
         if let m = requestedModel, !m.isEmpty { try await rebind(to: m) }
         let reqs =
             segments.isEmpty

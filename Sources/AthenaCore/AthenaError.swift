@@ -153,6 +153,10 @@ public enum AthenaError: Error, Sendable, Equatable {
     /// governed bind and retries (`MemoryGovernor.residentChangeRetries`), and
     /// only an exhausted retry reaches the client: 503 with `Retry-After`.
     case residentModelChanged(module: ModuleID, requested: String, resident: String?)
+    /// The module's cold load outlived the request's wait budget
+    /// (`cold_load_wait_secs`). 503 `module_loading` with `Retry-After: 5`,
+    /// the same answer as a cold request that times out.
+    case moduleLoading(ModuleID)
 
     /// HTTP status the serve path should return for this error.
     public var httpStatus: Int {
@@ -183,6 +187,7 @@ public enum AthenaError: Error, Sendable, Equatable {
         case .clientClosedRequest: return 499
         case .unsupportedEmbeddingModel: return 400
         case .residentModelChanged: return 503
+        case .moduleLoading: return 503
         }
     }
 
@@ -223,6 +228,7 @@ public enum AthenaError: Error, Sendable, Equatable {
         case .clientClosedRequest: return "client_closed_request"
         case .unsupportedEmbeddingModel: return "unsupported_embedding_model"
         case .residentModelChanged: return "model_contended"
+        case .moduleLoading: return "module_loading"
         }
     }
 
@@ -343,14 +349,19 @@ public enum AthenaError: Error, Sendable, Equatable {
             return "The \(module.rawValue) slot kept switching away from "
                 + "model '\(requested)' under concurrent requests for other "
                 + "models. Retry shortly."
+        case let .moduleLoading(module):
+            return "module \(module.rawValue) is loading; retry shortly"
         }
     }
 
     /// Seconds for a `Retry-After` header, for the errors a client should
     /// retry after a pause.
     public var retryAfterSeconds: Int? {
-        if case .residentModelChanged = self { return 1 }
-        return nil
+        switch self {
+        case .residentModelChanged: return 1
+        case .moduleLoading: return 5
+        default: return nil
+        }
     }
 
     /// The model a `moduleLoadFailed` names, if any.

@@ -106,6 +106,31 @@ final class ResidentChangeRetryTests: XCTestCase {
             ).retryAfterSeconds)
     }
 
+    func testModuleLoadingIs503WithFiveSecondRetry() {
+        let e = AthenaError.moduleLoading(.llm)
+        XCTAssertEqual(e.httpStatus, 503)
+        XCTAssertEqual(e.code, "module_loading")
+        XCTAssertEqual(e.retryAfterSeconds, 5)
+    }
+
+    // A retry whose governed bind is still loading ends there: no further
+    // attempt runs.
+    func testRetryStopsWhenRebindReportsLoading() async {
+        let attempts = Count()
+        do {
+            _ = try await MemoryGovernor.retryingResidentChange(
+                rebind: { throw AthenaError.moduleLoading(.llm) }
+            ) { () async throws -> Int in
+                _ = attempts.bump()
+                throw Self.changed
+            }
+            XCTFail("expected moduleLoading")
+        } catch let e as AthenaError {
+            XCTAssertEqual(e, .moduleLoading(.llm))
+        } catch { XCTFail("\(error)") }
+        XCTAssertEqual(attempts.value, 1)
+    }
+
     func testRetryRebindsThenSucceeds() async throws {
         let attempts = Count()
         let rebinds = Count()
@@ -203,6 +228,21 @@ final class ResidentChangeRetryTests: XCTestCase {
             Self.describe(events), ["text:x", "error:model_contended"])
         XCTAssertEqual(starts.value, 1)
         XCTAssertEqual(rebinds.value, 0)
+    }
+
+    func testStreamPassesOtherFirstErrorsThrough() async {
+        let starts = Count()
+        let out = GenChunk.retryingResidentChange(rebind: {}) {
+            _ = starts.bump()
+            return Self.stream([
+                .error(.modelNotAvailable(requested: "x", available: []))
+            ])
+        }
+        var events: [GenChunk] = []
+        for await e in out { events.append(e) }
+
+        XCTAssertEqual(Self.describe(events), ["error:model_not_available"])
+        XCTAssertEqual(starts.value, 1)
     }
 
     func testStreamSurfacesAFailedRebind() async {

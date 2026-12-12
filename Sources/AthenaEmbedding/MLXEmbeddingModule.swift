@@ -25,8 +25,8 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
     /// ADR 026 — the selectable set is the store's embedding models, scanned
     /// live via `ModelSupport`; `configuredDefault` is the per-module TOML
     /// default used when a request omits `model` (nil ⇒ ambiguity rule). The
-    /// single resident slot is rebound to whichever model a request asks for;
-    /// a model absent from the store is a `modelNotAvailable` 400 — a request
+    /// single resident slot serves one model at a time (rebound through the
+    /// governor); a model absent from the store is a `modelNotAvailable` 400 — a request
     /// can never trigger an arbitrary HF download.
     private let configuredDefault: String?
     private let estimatedBytes: Int
@@ -255,8 +255,9 @@ public actor MLXEmbeddingModule: EmbeddingModule, ModelSelectable {
     /// tokenize→pad→mask→pool flow.
     ///
     /// M39: `model` selects from `allowedModelIds` (nil ⇒ default). If the
-    /// requested model isn't the resident one, the slot is rebound
-    /// (unload current → load requested) before embedding. An id outside
+    /// requested model isn't the resident one, this throws
+    /// `residentModelChanged` (the server rebinds through the governor and
+    /// retries, ADR 029 / #217). An id outside
     /// the set throws `modelNotAvailable` (400) — never a silent
     /// wrong-dimension fallback, never an on-request download. The
     /// returned batch reports the id actually served.
