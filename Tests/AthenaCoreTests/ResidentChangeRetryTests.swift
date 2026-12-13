@@ -303,6 +303,7 @@ final class ResidentChangeRetryTests: XCTestCase {
                 maxTokens: 1, sampler: { $0 }, kvBytes: 0, continuation: cont,
                 progress: nil)
         ])
+        cont.finish()
 
         var got: [GenChunk] = []
         for await e in events { got.append(e) }

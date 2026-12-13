@@ -156,6 +156,8 @@ public actor MLXDiarizationModule: DiarizationModule, ModelSelectable {
     public func unload() async {
         // D2 — callers hold the inference gate, which already excludes a
         // forward; a diarize queued for that gate would never finish (#288).
+        // ponytail: gate-off drain only; delete it (and rebind's) with the
+        // inference_gate_enabled knob removal (ADR 028).
         if !InferenceGate.enabled, let t = generateInFlight {
             _ = try? await t.value
         }
