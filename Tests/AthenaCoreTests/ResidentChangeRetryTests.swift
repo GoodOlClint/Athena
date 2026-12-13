@@ -344,4 +344,36 @@ final class ResidentChangeRetryTests: XCTestCase {
             e,
             .residentModelChanged(module: .llm, requested: "llm-a", resident: "llm-b"))
     }
+
+    // #287 — admission runs after the resident check: a queued row for a
+    // swapped-out model gets the sentinel, not memory_budget_exceeded.
+    func testQueuedRowForSwappedOutModelIsRefusedBeforeAdmission() async {
+        let m = MLXLLMModule(
+            modelStoreRoot: FileManager.default.temporaryDirectory,
+            configuredDefault: "llm-a")
+        BatchScheduler.admissionInputsProvider = { (0, 0) }
+        defer { BatchScheduler.admissionInputsProvider = nil }
+        let (events, cont) = AsyncStream<GenChunk>.makeStream()
+        await m.enqueueForTest(
+            BatchPending(
+                uid: 0, model: "llm-a", promptTokens: [1], promptCount: 1,
+                maxTokens: 1, sampler: { $0 }, kvBytes: 1, continuation: cont,
+                progress: nil))
+
+        let admitted = await m.takeBatch()
+        cont.finish()
+
+        XCTAssertTrue(admitted.isEmpty)
+        var got: [GenChunk] = []
+        for await e in events { got.append(e) }
+        guard case .error(let e)? = got.first else {
+            return XCTFail("expected an error first, got \(Self.describe(got))")
+        }
+        XCTAssertEqual(
+            e, .residentModelChanged(module: .llm, requested: "llm-a", resident: nil))
+    }
+}
+
+extension MLXLLMModule {
+    fileprivate func enqueueForTest(_ p: BatchPending) { batchQueue.append(p) }
 }

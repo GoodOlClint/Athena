@@ -1596,8 +1596,11 @@ extension MLXLLMModule {
     /// Admit as many queued rows as fit the ADR-023 budget (worst-case KV). A row
     /// that can't fit even alone (over budget) is failed, not requeued; a row that
     /// only fails because the batch is full is requeued for the next batch.
-    private func takeBatch() async -> [BatchPending] {
+    func takeBatch() async -> [BatchPending] {
         guard !batchQueue.isEmpty else { return [] }
+        // #287 — a row for a swapped-out model is refused, not sized against
+        // the new model's headroom.
+        batchQueue = Self.rowsForResident(batchQueue, resident: residentModelId())
         let (denominator, budget) = await BatchScheduler.admissionInputs()
         var admitted: [BatchPending] = []
         var remaining: [BatchPending] = []

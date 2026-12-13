@@ -50,12 +50,36 @@ final class DiarizationGatedUnloadTests: XCTestCase {
     }
 
     /// Diarize D1 waits for the gate behind a holder; diarize D2 is chained
-    /// behind D1; a gated unload queues behind D1. When D1 finishes, the unload
-    /// holds the gate while D2 waits for it, and a later acquisition must still
-    /// complete.
+    /// behind D1; a gated unload or rebind queues behind D1. When D1 finishes,
+    /// that op holds the gate while D2 waits for it, and a later acquisition
+    /// must still complete.
     func testGatedUnloadDoesNotWaitForAQueuedDiarize() async throws {
+        try await assertGatedOpDoesNotWaitForAQueuedDiarize(
+            MLXDiarizationModule()
+        ) { m in await m.unload() }
+    }
+
+    /// The rebind twin: the target resolves from the store and its load fails
+    /// at config decode, before any weights.
+    func testGatedRebindDoesNotWaitForAQueuedDiarize() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("athena-288-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("diar-a", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"sortformer","num_speakers":"x"}"#.utf8).write(
+            to: dir.appendingPathComponent("config.json"))
+        try await assertGatedOpDoesNotWaitForAQueuedDiarize(
+            MLXDiarizationModule(modelStoreRoot: root)
+        ) { m in try? await m.rebind(to: "diar-a") }
+    }
+
+    private func assertGatedOpDoesNotWaitForAQueuedDiarize(
+        _ m: MLXDiarizationModule,
+        _ op: @escaping @Sendable (MLXDiarizationModule) async -> Void
+    ) async throws {
         let gate = InferenceGate.shared
-        let m = MLXDiarizationModule()
         let audio = Self.wav(samples: 8_000)
 
         let (release, releaseCont) = AsyncStream<Void>.makeStream()
@@ -71,7 +95,7 @@ final class DiarizationGatedUnloadTests: XCTestCase {
         let d2 = Task { try? await m.diarize(audio: audio, filename: "b.wav") }
         try await Self.until("d2 registered") { await m.generateSeq == 2 }
         let unload = Task {
-            try await gate.withExclusiveExecution { await m.unload() }
+            try await gate.withExclusiveExecution { await op(m) }
         }
         try await Self.until("unload queued") { await gate.waiterCount == 2 }
 
