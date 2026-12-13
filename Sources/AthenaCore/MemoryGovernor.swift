@@ -486,12 +486,19 @@ public actor MemoryGovernor {
     /// (returns `.loading`) and likewise leaves the load running. Downloads are
     /// minutes/GB and operator-initiated, so they are never waited on (the same
     /// boundary M43.2 drew — see ADR 015).
+    ///
+    /// Under a `ColdLoadBudget.current`, `seconds` is what remains of that
+    /// request's budget for `id` (#290).
     public func awaitLoad(
         _ id: ModuleID, model: String? = nil, within seconds: Double
     ) async throws -> LoadStatus {
         guard entries[id] != nil else {
             throw AthenaError.moduleNotRegistered(id)
         }
+        let budget = ColdLoadBudget.current
+        let seconds = budget?.remaining(id, of: seconds) ?? seconds
+        let started = Date()
+        defer { budget?.spend(id, Date().timeIntervalSince(started)) }
         await relievePressure(except: id)
         // E1 — read CURRENT state after the (state-mutating) relief above.
         if entries[id]?.state == .loaded {

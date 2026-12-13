@@ -1507,7 +1507,8 @@ extension MLXLLMModule {
             // no image-embedding path, so those take the serial VLM route.
             !messages.contains(where: { !$0.images.isEmpty }),
             let container = self.container,
-            (requestedModel?.isEmpty ?? true) || requestedModel == residentName
+            let resident = residentName,
+            (requestedModel?.isEmpty ?? true) || requestedModel == resident
         else { return false }
 
         do {
@@ -1535,7 +1536,7 @@ extension MLXLLMModule {
             batchUIDCounter += 1
             batchQueue.append(
                 BatchPending(
-                    uid: uid, promptTokens: promptTokens,
+                    uid: uid, model: resident, promptTokens: promptTokens,
                     promptCount: promptTokens.count, maxTokens: cap,
                     sampler: sampler, kvBytes: kvBytes,
                     continuation: continuation,
@@ -1548,6 +1549,26 @@ extension MLXLLMModule {
             continuation.yield(.error(classified))
             continuation.finish()
             return true
+        }
+    }
+
+    private func batchTarget() -> (ModelContainer?, String?) {
+        (container, residentModelId())
+    }
+
+    /// The rows queued for `resident`; every other row is ended with the
+    /// retryable `residentModelChanged`.
+    static func rowsForResident(
+        _ batch: [BatchPending], resident: String?
+    ) -> [BatchPending] {
+        batch.filter { p in
+            if p.model == resident { return true }
+            p.continuation.yield(
+                .error(
+                    .residentModelChanged(
+                        module: .llm, requested: p.model, resident: resident)))
+            p.continuation.finish()
+            return false
         }
     }
 
@@ -1575,8 +1596,11 @@ extension MLXLLMModule {
     /// Admit as many queued rows as fit the ADR-023 budget (worst-case KV). A row
     /// that can't fit even alone (over budget) is failed, not requeued; a row that
     /// only fails because the batch is full is requeued for the next batch.
-    private func takeBatch() async -> [BatchPending] {
+    func takeBatch() async -> [BatchPending] {
         guard !batchQueue.isEmpty else { return [] }
+        // #287 — a row for a swapped-out model is refused, not sized against
+        // the new model's headroom.
+        batchQueue = Self.rowsForResident(batchQueue, resident: residentModelId())
         let (denominator, budget) = await BatchScheduler.admissionInputs()
         var admitted: [BatchPending] = []
         var remaining: [BatchPending] = []
@@ -1604,19 +1628,15 @@ extension MLXLLMModule {
 
     /// Drive one fixed batch to completion under one gated span, fanning each
     /// row's tokens into its own stream via a per-row streaming detokenizer.
-    private func runOneBatch(_ batch: [BatchPending]) async {
-        guard let container = self.container else {
-            for p in batch {
-                p.continuation.yield(
-                    .error(
-                        AthenaError.moduleLoadFailed(
-                            .llm, reason: "batch drive before load")))
-                p.continuation.finish()
-            }
-            return
-        }
+    func runOneBatch(_ batch: [BatchPending]) async {
         do {
             try await InferenceGate.shared.withExclusiveExecution {
+                // ADR 029 (#287) — a row's prompt tokens came from the model
+                // resident at enqueue, so a row whose model was swapped out
+                // since gets the retryable sentinel before any token.
+                let (container, resident) = await self.batchTarget()
+                let batch = Self.rowsForResident(batch, resident: resident)
+                guard let container, !batch.isEmpty else { return }
                 await container.perform { ctx in
                     for p in batch { p.progress?.recordPromptTokens(p.promptCount) }
                     let gen = BatchGenerator(model: ctx.model, defaultMaxTokens: 1)

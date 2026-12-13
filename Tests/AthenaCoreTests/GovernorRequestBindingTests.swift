@@ -35,6 +35,7 @@ final class GovernorRequestBindingTests: XCTestCase {
         private let actual: [String: Int]
         private var failOnce: Set<String>
         private let park: (entered: Gate, release: Gate)?
+        private let loadDelayNs: UInt64
         var failRebindAfterSwap = false
         private var staged: String?
         private var resident: String?
@@ -44,13 +45,15 @@ final class GovernorRequestBindingTests: XCTestCase {
         init(
             models: [String], estimates: [String: Int],
             actual: [String: Int] = [:], failOnce: Set<String> = [],
-            park: (entered: Gate, release: Gate)? = nil
+            park: (entered: Gate, release: Gate)? = nil,
+            loadDelayNs: UInt64 = 0
         ) {
             self.models = models
             self.estimates = estimates
             self.actual = actual
             self.failOnce = failOnce
             self.park = park
+            self.loadDelayNs = loadDelayNs
         }
         func setFailRebindAfterSwap() { failRebindAfterSwap = true }
         var residentBytes: Int {
@@ -85,6 +88,7 @@ final class GovernorRequestBindingTests: XCTestCase {
                 await park.entered.fire()
                 await park.release.wait()
             }
+            if loadDelayNs > 0 { try? await Task.sleep(nanoseconds: loadDelayNs) }
             let name = reservation.model ?? staged ?? models[0]
             if failOnce.remove(name) != nil {
                 throw AthenaError.moduleLoadFailed(
@@ -322,5 +326,46 @@ final class GovernorRequestBindingTests: XCTestCase {
         XCTAssertEqual(status, .loaded)
         let resident = await m.residentModelId()
         XCTAssertEqual(resident, "a")
+    }
+
+    // #290 — a request whose every attempt finds the slot cold waits, across
+    // its first bind and both #217 retries, at most one cold-load budget.
+    func testColdBindsAcrossRetriesShareOneWaitBudget() async throws {
+        let gov = MemoryGovernor(totalBudgetBytes: 1_000)
+        let s = Slot(
+            models: ["a"], estimates: ["a": 100], loadDelayNs: 500_000_000)
+        await gov.register(s, evictable: true)
+        let budget = 0.6
+        let bind: @Sendable () async throws -> Void = {
+            switch try await gov.bindForRequest(
+                .textEmbedding, s, requested: "a", omittedIsDefault: true,
+                within: budget)
+            {
+            case .loaded: return
+            case .loading: throw AthenaError.moduleLoading(.textEmbedding)
+            }
+        }
+
+        let t0 = Date()
+        let outcome: Error? = await ColdLoadBudget.$current.withValue(
+            ColdLoadBudget()
+        ) {
+            do {
+                try await bind()
+                _ = try await MemoryGovernor.retryingResidentChange(
+                    rebind: bind
+                ) { () async throws -> Int in
+                    await gov.unload(.textEmbedding)
+                    throw AthenaError.residentModelChanged(
+                        module: .textEmbedding, requested: "a", resident: nil)
+                }
+                return nil
+            } catch { return error }
+        }
+        let elapsed = Date().timeIntervalSince(t0)
+
+        XCTAssertEqual(
+            outcome as? AthenaError, .moduleLoading(.textEmbedding))
+        XCTAssertLessThan(elapsed, budget + 0.4)
     }
 }

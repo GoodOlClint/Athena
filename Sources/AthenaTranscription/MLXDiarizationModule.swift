@@ -39,12 +39,11 @@ public actor MLXDiarizationModule: DiarizationModule, ModelSelectable {
     /// generates after it (FIFO) so two never run concurrent forwards on the
     /// shared `SortformerModel` — `generate`/`generateStream` each run on a
     /// `Task.detached` that races the global `MLX.Memory.clearCache`, so two
-    /// concurrent diarize calls would corrupt each other's forward. And
-    /// `rebind`/`unload` await it before dropping the model, so a model swap
-    /// never lands mid-generate (no drain pre-fix). Token-keyed cleanup so a
-    /// newer generate isn't clobbered.
+    /// concurrent diarize calls would corrupt each other's forward. With the
+    /// inference gate off, `rebind`/`unload` await it before dropping the
+    /// model. Token-keyed cleanup so a newer generate isn't clobbered.
     private var generateInFlight: Task<DiarizationResult, Error>?
-    private var generateSeq: UInt64 = 0
+    private(set) var generateSeq: UInt64 = 0
     private var generateGateSeq: UInt64 = 0
     /// Model-store root (M54) — local-store-dir load when materialized,
     /// so bare name or full HF id both work. nil ⇒ Hub-by-id fallback.
@@ -155,9 +154,13 @@ public actor MLXDiarizationModule: DiarizationModule, ModelSelectable {
     }
 
     public func unload() async {
-        // D2 — drain an in-flight generate before dropping the model so the
-        // detached forward never runs against a torn-down model / freed slot.
-        if let t = generateInFlight { _ = try? await t.value }
+        // D2 — callers hold the inference gate, which already excludes a
+        // forward; a diarize queued for that gate would never finish (#288).
+        // ponytail: gate-off drain only; delete it (and rebind's) with the
+        // inference_gate_enabled knob removal (ADR 028).
+        if !InferenceGate.enabled, let t = generateInFlight {
+            _ = try? await t.value
+        }
         model = nil
         segmentationModel = nil
         residentId = nil
@@ -177,8 +180,10 @@ public actor MLXDiarizationModule: DiarizationModule, ModelSelectable {
         if residentId == target, model != nil || segmentationModel != nil {
             return
         }
-        // D2 — drain an in-flight generate before swapping the model.
-        if let t = generateInFlight { _ = try? await t.value }
+        // D2 — see `unload` (#288).
+        if !InferenceGate.enabled, let t = generateInFlight {
+            _ = try? await t.value
+        }
         model = nil
         segmentationModel = nil
         residentId = nil
