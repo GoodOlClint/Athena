@@ -31,7 +31,7 @@ Refuted (excluded): "LM Studio model switching requires manual unload/GPU-layer 
 3. **Q8 KV-cache quantization** — high value, low-moderate effort *if* the substrate supports it. Directly extends the governor thesis: half the KV bytes = more tenants/longer contexts per Metal budget. First step is a substrate check (upstream `kvScheme` seam from #230), not Athena code.
 4. **`/v1/responses` adapter** — medium value, moderate effort. Legal under ADR 036 (decode/encode over the same engine, like `/v1/messages`), but per our own precedent (Anthropic adapter justified by real Claude Code) it should wait for a **named driver** — i.e. build it when someone actually points Codex (or another Responses-only client) at Athena. Do not let it pull in the platform tail (assistants/batches/files remain non-goals).
 5. **Chunked-prefill mixing in the batch scheduler** — medium value, moderate effort. Natural follow-on when the BatchGenerator is next extended; not before multi-request contention is real.
-6. **Paged KV: keep parked** — the research independently corroborates our Phase-2 park (mlx-tracker #13). Re-open only at N≥32/multi-tenant, per the existing tripwire.
+6. **Paged KV: keep parked** — the research independently corroborates our Phase-2 park. Re-open only at N≥32/multi-tenant, per the existing tripwire.
 7. **No action: pull UX, distributed inference** — pull UX already meets/exceeds the bar; multi-box contradicts the single-Metal-budget thesis.
 
 ## Caveats

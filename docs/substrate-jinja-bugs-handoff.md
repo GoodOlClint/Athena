@@ -17,7 +17,7 @@ e2e tools simply never carried the triggering shapes; Claude Code's 25 real tool
 do.
 
 - **Repos:** dep `huggingface/swift-jinja`; consumed by the substrate
-  `~/Source/mlx/mlx-swift-lm` (SwiftPM path dep, see `Package.swift:71`).
+  `<substrate checkout>`, a clone of `GoodOlClint/mlx-swift-lm` (the `ATHENA_LOCAL_DEV=1` path dep, see `substrateDep` in `Package.swift`).
 - **Athena workarounds (so don't be fooled into thinking it's fixed upstream):**
   `Sources/AthenaStructured/StructuredSchema.swift` — `foundationValue()` and
   `guardingTypelessSchemaNodes()`.

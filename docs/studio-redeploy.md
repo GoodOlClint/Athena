@@ -22,7 +22,7 @@ drafter map). `athena install` copies all of them into `/usr/local/libexec/athen
 On the **dev Mac** (full Xcode):
 
 ```sh
-cd ~/Source/Athena
+cd <repo root>
 ./deploy/build.sh Release                 # → .build/xcode/.../Release/{athena, *.bundle}
 PD=.build/xcode/Build/Products/Release
 
@@ -67,7 +67,7 @@ MoE unless you're changing models.
 - **Auth**: non-loopback bind ⇒ bearer required. The install seeds an admin token
   ONCE (fresh store only). Cache it: `athena auth login --host 172.16.100.118
   --port 7447`. Lost it? mint offline on the studio:
-  `sudo athena auth token add --user admin --data-dir /Users/goodolclint/.athena`.
+  `sudo athena auth token add --user admin --data-dir <data_dir>`, where `<data_dir>` is the absolute `data dir:` path that `athena install` prints (do not write `~`: your shell expands it to your own home, which may not be the service account's).
 - **Sleep**: studio is `pmset sleep 0` + the daemon holds a power assertion; keep
   it that way (headless box must not idle-sleep).
 

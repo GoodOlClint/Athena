@@ -277,4 +277,4 @@ two paths are supported:
    [docs/logging-shipping.md](logging-shipping.md).
 
 Athena itself emits nothing outbound by design (the passive-oracle
-contract; see `MEMORY.md`).
+contract; see [AGENTS.md](../AGENTS.md)).
