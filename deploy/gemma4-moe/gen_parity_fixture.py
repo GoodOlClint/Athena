@@ -14,8 +14,8 @@ quant); if any of those are wrong in the Swift port the logits diverge. So a
 high-cosine / matching-argmax assertion on these logits is the MoE-numerics
 correctness gate.
 
-Run inside the dflash spike venv, e.g.:
-    <dflash-mlx venv>/bin/python deploy/gemma4-moe/gen_parity_fixture.py \
+Run with any Python that has `mlx` and `mlx-lm` installed, e.g.:
+    python deploy/gemma4-moe/gen_parity_fixture.py \
         --model mlx-community/gemma-4-26b-a4b-it-4bit \
         --out Tests/AthenaCoreTests/Fixtures/gemma4_moe_parity.safetensors
 
