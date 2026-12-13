@@ -37,8 +37,8 @@ let substrateDep: Package.Dependency =
         url: "https://github.com/GoodOlClint/mlx-swift-lm.git",
         // Pinned to an immutable `integration-YYYY-MM-DD` TAG, never a bare
         // hash and never the `integration` branch. This is the substrate
-        // fork's documented consumer contract (`~/Source/mlx/CLAUDE.md`
-        // "Discipline"), and it exists because of THIS incident: `integration`
+        // fork's consumer contract (AGENTS.md "Dependencies"), and it
+        // exists because of THIS incident: `integration`
         // is force-pushed on every rebuild, which orphaned Athena's `751aaed`
         // pin on 2026-07-31. An unreferenced commit is fetchable only by
         // explicit SHA while SPM fetches refs, so every COLD build failed

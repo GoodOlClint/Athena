@@ -15,7 +15,7 @@ high-cosine / matching-argmax assertion on these logits is the MoE-numerics
 correctness gate.
 
 Run inside the dflash spike venv, e.g.:
-    ~/Source/dflash-mlx/.venv/bin/python deploy/gemma4-moe/gen_parity_fixture.py \
+    <dflash-mlx venv>/bin/python deploy/gemma4-moe/gen_parity_fixture.py \
         --model mlx-community/gemma-4-26b-a4b-it-4bit \
         --out Tests/AthenaCoreTests/Fixtures/gemma4_moe_parity.safetensors
 

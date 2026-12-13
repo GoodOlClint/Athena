@@ -7,7 +7,7 @@ The worked example behind each step: issue #91 (blast-radius inventory), PR #93 
 ## 0. Preconditions
 
 - **Target must be an immutable dated tag** (`integration-YYYY-MM-DD`), never the `integration` branch and never a bare commit SHA. The branch is force-pushed on every rebuild, which orphans whatever a consumer pinned; SPM fetches refs, so an orphaned SHA breaks every cold build while CI stays green on cache warmth (#86, the founding incident). This is the fork's consumer contract and Athena's AGENTS.md "Dependencies" rule.
-- Have the substrate checkout (`~/Source/mlx/mlx-swift-lm`) fetched with tags so old→new diffs are cheap.
+- Have the substrate checkout (`<substrate checkout>`) fetched with tags so old→new diffs are cheap.
 
 ## 1. Measure the blast radius before touching anything
 
