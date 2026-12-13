@@ -35,6 +35,8 @@ public enum BatchScheduler {
 /// reservation, and the output stream continuation the worker fans tokens into.
 public struct BatchPending: Sendable {
     let uid: Int
+    /// The resident model at enqueue; `promptTokens` came from its tokenizer.
+    let model: String
     let promptTokens: [Int]
     let promptCount: Int
     let maxTokens: Int

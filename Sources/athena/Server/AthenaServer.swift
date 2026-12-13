@@ -196,6 +196,7 @@ struct AthenaServer {
                 store: store, auth: auth, defaultBudget: tokenBudget,
                 window: tokenBudgetWindow))
         router.add(middleware: MetricsMiddleware(metrics: metrics))
+        router.add(middleware: ColdLoadBudgetMiddleware())
 
         router.get("/healthz") { [metrics] _, _ -> Response in
             let snapshot = await governor.snapshot()
